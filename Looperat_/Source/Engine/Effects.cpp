@@ -79,7 +79,7 @@ void MorphFilter::process (float& l, float& r) noexcept
         {
             case LowPass:  *io[c] = v2; break;
             case HighPass: *io[c] = v0 - k * v1 - v2; break;
-            case BandPass: *io[c] = v1; break;
+            case BandPass: *io[c] = v1 * k; break; // normalised: 0 dB at the centre frequency
             case Notch:    *io[c] = v0 - k * v1; break;
         }
     }
@@ -119,6 +119,7 @@ void RandomDelay::reroll (double tempo, const Settings& s) noexcept
     auto ftype = (MorphFilter::Type) rng.nextInt (4);
     auto cutoff = 200.0f * std::pow (2.0f, rng.nextFloat() * 6.0f); // 200 Hz .. 12.8 kHz
     filter.set (ftype, cutoff, rng.nextFloat() * 0.6f);
+    feedback /= filter.getPeakGain(); // keep loop gain < 1 even with a resonant filter
 
     auto pan = rng.nextFloat() * 2.0f - 1.0f; // full stereo range
     panL = std::sqrt (0.5f * (1.0f - pan)) * 1.4142f;
@@ -204,10 +205,60 @@ void BandDelay::process (const float* inL, const float* inR, float* outL, float*
         filter.process (fl, fr);
         // ping-pong: cross feedback
         auto mono = 0.5f * (inL[i] + inR[i]);
-        line.write (std::tanh (mono + fr * s.feedback * 1.6f), std::tanh (fl * s.feedback * 1.6f));
+        const float fb = juce::jlimit (0.0f, 0.95f, s.feedback) / filter.getPeakGain();
+        line.write (std::tanh (mono + fr * fb), std::tanh (fl * fb));
         outL[i] += fl * s.returnLevel * 1.5f;
         outR[i] += fr * s.returnLevel * 1.5f;
     }
+}
+
+//==============================================================================
+void PadDelay::prepare (double sampleRate)
+{
+    sr = sampleRate;
+    line.prepare (sampleRate, 6.5);
+    filter.prepare (sampleRate);
+    reset();
+}
+
+void PadDelay::reset()
+{
+    line.clear();
+    filter.reset();
+    inGain = 0.0f;
+}
+
+void PadDelay::process (float* l, float* r, int n, double tempo, const Settings& s) noexcept
+{
+    const double target = juce::jlimit (16.0, sr * 6.0, s.timeBeats * 60.0 / juce::jmax (20.0, tempo) * sr);
+    filter.set (MorphFilter::LowPass, 150.0f * std::pow (106.0f, s.cutoff), 0.0f);
+    const float fb = juce::jlimit (0.0f, 0.97f, s.feedback * 0.97f) / filter.getPeakGain();
+    const float width = juce::jlimit (0.0f, 1.0f, s.pan);
+    const float inTarget = s.inputOpen ? 1.0f : 0.0f;
+    const float coef = 1.0f - std::exp (-1.0f / (0.004f * (float) sr)); // 4 ms gate ramp, no clicks
+    float peak = 0.0f;
+
+    for (int i = 0; i < n; ++i)
+    {
+        inGain += (inTarget - inGain) * coef;
+        currentDelay += (target - currentDelay) * 0.0008;
+
+        float dl, dr;
+        line.read (currentDelay, dl, dr);
+        float fl = dl, fr = dr;
+        filter.process (fl, fr);
+
+        const float inL = l[i] * inGain, inR = r[i] * inGain;
+        // ping-pong: width 0 = straight stereo echo, 1 = full cross-feedback
+        const float nl = inL + (fl * (1.0f - width) + fr * width) * fb;
+        const float nr = inR + (fr * (1.0f - width) + fl * width) * fb;
+        line.write (std::tanh (nl), std::tanh (nr));
+
+        l[i] += fl * s.volume;
+        r[i] += fr * s.volume;
+        peak = juce::jmax (peak, std::abs (fl), std::abs (fr));
+    }
+    activity = peak;
 }
 
 //==============================================================================

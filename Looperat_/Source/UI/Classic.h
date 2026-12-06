@@ -11,7 +11,7 @@ namespace MaxColours
 {
     const juce::Colour bg        { 0xff8f8a7c };
     const juce::Colour module    { 0xffc6c2b7 };
-    const juce::Colour moduleSel { 0xffdcc35a };
+    const juce::Colour moduleSel { 0xffe9a23b }; // selected channel: orange as in the original
     const juce::Colour edge      { 0xff5d594f };
     const juce::Colour box       { 0xfff7f7f2 };
     const juce::Colour boxEdge   { 0xff3a3a36 };

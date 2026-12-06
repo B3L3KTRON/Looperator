@@ -34,6 +34,9 @@ Engine::Engine()
     g_bdl_time = &params["bdl.time"];
     g_clockOut = &params["clockOut"];
     g_declick = &params["declick"];
+    g_pad_time = &params["pad.time"]; g_pad_x = &params["pad.x"]; g_pad_y = &params["pad.y"];
+    g_pad_pan = &params["pad.pan"]; g_pad_vol = &params["pad.vol"];
+    g_pad_touch = &params["pad.touch"]; g_pad_hold = &params["pad.hold"];
     g_friction = &params["friction"];
     g_in_mon = &params["in.mon"];
     g_in_sendA = &params["in.sendA"];
@@ -94,6 +97,15 @@ void Engine::defineParams()
         cp.stutLen = &params.addChoice (chId (c, "stutLen"), "GRID SIZ " + n, { "1", "2", "4", "8", "16", "32", "64" }, 2);
         cp.pat     = &params.addToggle (chId (c, "pat"), "Pattern " + n);
         cp.patAmt  = &params.addContinuous (chId (c, "patAmt"), "Pattern-Menge " + n, 0.0f, 1.0f, 0.5f);
+        cp.patSpeed = &params.addChoice (chId (c, "patSpeed"), "Pattern SPEED " + n, { "1/2", "1", "2" }, 1);
+        {
+            juce::StringArray sliceNames;
+            for (int k = 1; k <= LoopChannel::patternSteps; ++k)
+                sliceNames.add (juce::String (k));
+            for (int st = 0; st < LoopChannel::patternSteps; ++st)
+                cp.steps[st] = &params.addChoice (chId (c, "s") + juce::String (st + 1),
+                                                  "Kanal " + n + " Pattern-Schritt " + juce::String (st + 1), sliceNames, st);
+        }
         cp.crush   = &params.addContinuous (chId (c, "crush"), "Crush " + n, 0.0f, 1.0f, 0.0f);
         cp.drive   = &params.addContinuous (chId (c, "drive"), "Drive " + n, 0.0f, 1.0f, 0.0f);
         cp.fltX    = &params.addContinuous (chId (c, "fltX"), "Filter X " + n, 0.0f, 1.0f, 1.0f);
@@ -175,6 +187,14 @@ void Engine::defineParams()
                                                               : "Input " + juce::String (id).fromLastOccurrenceOf ("send", false, false),
                               0.0f, 1.0f, 0.0f).storedInScene = false;
 
+    params.addChoice ("pad.time", "PAD Zeit", { "0.25", "0.5", "0.75", "1.25", "1.5", "1.75", "2", "3" }, 1);
+    params.addContinuous ("pad.x", "PAD X (Cut)", 0.0f, 1.0f, 0.7f);
+    params.addContinuous ("pad.y", "PAD Y (Feed)", 0.0f, 1.0f, 0.5f);
+    params.addContinuous ("pad.pan", "PAD Pan-Breite", 0.0f, 1.0f, 0.6f);
+    params.addContinuous ("pad.vol", "PAD Vol", 0.0f, 1.0f, 0.8f);
+    params.addMomentary ("pad.touch", "PAD berühren");
+    params.addToggle ("pad.hold", "PAD Hold").storedInScene = false;
+
     params.addContinuous ("rdl.fb", "RND Feedback", 0.0f, 0.95f, 0.55f);
     params.addContinuous ("rdl.rand", "RND Zufall", 0.0f, 1.0f, 0.6f);
     params.addToggle ("rdl.freeze", "RND Freeze");
@@ -205,6 +225,7 @@ void Engine::prepare (double sr, int block)
     prevMaster.setSize (2, maxBlock, false, true, false);
     prevMaster.clear();
     prevMasterSamples = 0;
+    padDelay.prepare (sr);
     randomDelay.prepare (sr);
     bandDelay.prepare (sr);
     reverb.prepare (sr);
@@ -377,6 +398,7 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     if (fxResetRequested.exchange (false))
     {
         randomDelay.reset();
+        padDelay.reset();
         bandDelay.reset();
         reverb.reset();
     }
@@ -402,6 +424,20 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     reverb.process (sendC.getReadPointer (0), sendC.getReadPointer (1),
                     mixBus.getWritePointer (0), mixBus.getWritePointer (1), n,
                     (*g_rev_size).get(), (*g_rev_damp).get(), (*g_rev_ret).get(), scratch);
+
+    // ---- performance delay pad (insert on the sum) -------------------------------------
+    {
+        static const double padBeats[8] = { 0.25, 0.5, 0.75, 1.25, 1.5, 1.75, 2.0, 3.0 };
+        PadDelay::Settings ps;
+        ps.timeBeats = padBeats[juce::jlimit (0, 7, g_pad_time->getIndex())];
+        ps.cutoff = g_pad_x->get();
+        ps.feedback = g_pad_y->get();
+        ps.pan = g_pad_pan->get();
+        ps.volume = g_pad_vol->get();
+        ps.inputOpen = g_pad_touch->on() || g_pad_hold->on();
+        padDelay.process (mixBus.getWritePointer (0), mixBus.getWritePointer (1), n, blk.tempo, ps);
+        padActivity.store (padDelay.getActivity());
+    }
 
     // ---- master -------------------------------------------------------------------------
     const float mg = (*g_master).get();
@@ -596,7 +632,7 @@ void Engine::clearChannel (int ch)
 {
     auto& c = *channels[(size_t) ch];
     c.active.store (nullptr);
-    c.clearPattern();
+    resetPattern (ch);
     ++loadGeneration[(size_t) ch];
     if (onContentChanged)
         onContentChanged();
@@ -857,7 +893,7 @@ void Engine::handleAction (const juce::String& id)
         else if (what == "clear") clearChannel (ch);
         else if (what == "dice")
         {
-            channels[(size_t) ch]->randomisePattern (channels[(size_t) ch]->p.patAmt->get(), rng);
+            randomisePattern (ch);
             params.set (*channels[(size_t) ch]->p.pat, 1.0f);
         }
         else if (what == "half")  changeLength (ch, 0.5);
@@ -1142,6 +1178,22 @@ void Engine::loadDrumSample (int v, const juce::File& f)
     status ("Drum " + juce::String (v + 1) + ": " + f.getFileNameWithoutExtension());
     if (onContentChanged)
         onContentChanged();
+}
+
+//==============================================================================
+void Engine::randomisePattern (int ch)
+{
+    auto& c = *channels[(size_t) ch];
+    const auto pat = LoopChannel::makeRandomPattern (c.p.patAmt->get(), rng);
+    for (int i = 0; i < LoopChannel::patternSteps; ++i)
+        params.set (*c.p.steps[i], (float) pat[(size_t) i]);
+}
+
+void Engine::resetPattern (int ch)
+{
+    auto& c = *channels[(size_t) ch];
+    for (int i = 0; i < LoopChannel::patternSteps; ++i)
+        params.set (*c.p.steps[i], (float) i);
 }
 
 } // namespace lr

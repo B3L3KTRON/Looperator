@@ -18,8 +18,6 @@ void LoopChannel::prepare (double sampleRate)
 {
     sr = sampleRate;
     filter.prepare (sampleRate);
-    for (auto& s : pattern)
-        s.store (-1);
     reset();
 }
 
@@ -27,39 +25,34 @@ void LoopChannel::reset()
 {
     filter.reset();
     smoothedGain = 0.0f;
+    sSendA = sSendB = sSendC = 0.0f;
+    holdL = holdR = 0.0f;
     stutWas = false;
     xfCount = 0;
     prevFrame = -1.0;
     freeFrame = 0.0;
 }
 
-void LoopChannel::clearPattern()
-{
-    for (auto& s : pattern)
-        s.store (-1);
-}
+const double LoopChannel::patternSpeeds[3] = { 0.5, 1.0, 2.0 };
 
-void LoopChannel::randomisePattern (float amount, juce::Random& rng)
+std::array<int, LoopChannel::patternSteps> LoopChannel::makeRandomPattern (float amount, juce::Random& rng)
 {
-    // "Rastas": re-order 1/16 slices. Steps either keep their slice, jump to a random
-    // slice, or repeat the previous step's slice (classic glitch roll).
+    std::array<int, patternSteps> pat {};
     int prev = 0;
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < patternSteps; ++i)
     {
-        int v = -1;
+        int v = i;
         if (rng.nextFloat() < amount)
         {
-            auto r = rng.nextFloat();
-            if (r < 0.35f && i > 0)
-                v = prev;                       // repeat
-            else if (r < 0.5f)
-                v = (i / 4) * 4;                // jump to beat start
-            else
-                v = rng.nextInt (16);           // anywhere
+            const auto r = rng.nextFloat();
+            if (r < 0.35f && i > 0)  v = prev;                 // repeat -> roll
+            else if (r < 0.5f)       v = (i / 8) * 8;          // jump to beat start
+            else                     v = rng.nextInt (patternSteps);
         }
-        pattern[(size_t) i].store (v);
-        prev = v < 0 ? i : v;
+        pat[(size_t) i] = v;
+        prev = v;
     }
+    return pat;
 }
 
 void LoopChannel::armRecording (LoopData* target, bool freeLength)
@@ -190,6 +183,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
     const bool stutOn = p.stut->on();
     const int gridDiv = gridDivisions[juce::jlimit (0, 6, p.stutLen->getIndex())];
     const bool patOn = p.pat->on();
+    const double patSpeed = patternSpeeds[juce::jlimit (0, 2, p.patSpeed->getIndex())];
     const bool synced = p.sync->on();
     const bool overdub = p.dub->on();
 
@@ -260,12 +254,17 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
 
         if (patOn)
         {
-            const double sliceLen = L / 16.0;
-            const int step = juce::jlimit (0, 15, (int) (pos / sliceLen));
-            const int src = pattern[(size_t) step].load (std::memory_order_relaxed);
-            if (src >= 0)
-                pos = src * sliceLen + std::fmod (pos, sliceLen);
+            // 32-step slice pattern; SPEED changes the step length (½ = slower, 2 = faster)
+            const double stepLen = L / patternSteps / patSpeed;
+            const auto stepIdx = (long long) std::floor (lbRaw / stepLen);
+            const int step = (int) (((stepIdx % patternSteps) + patternSteps) % patternSteps);
+            const int src = juce::jlimit (0, patternSteps - 1, p.steps[step]->getIndex());
+            pos = wrapPositive (src * stepLen + (lbRaw - (double) stepIdx * stepLen), L);
+            if (i == 0)
+                currentPatternStep.store (step, std::memory_order_relaxed);
         }
+        else if (i == 0)
+            currentPatternStep.store (-1, std::memory_order_relaxed);
 
         if (stutOn)
         {
@@ -336,28 +335,36 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             r = herm (d->buffer.getReadPointer (1), a, b, c, e);
         };
 
+        // micro-fade (1.5 ms) at the loop boundary: removes clicks from loops that are not cut on
+        // zero crossings – applied to every read, including the crossfade tail
+        const double fadeLen = juce::jmax (8.0, d->sampleRate * 0.0015);
+        auto edgeGain = [&] (double fr)
+        {
+            if (! ctx.loopDeclick)
+                return 1.0f;
+            const double edge = juce::jmin (fr, (double) N - fr);
+            return edge < fadeLen ? (float) (edge / fadeLen) : 1.0f;
+        };
+
         float l, r;
         readStereo (frame, l, r);
-
-        // micro-fade (1.5 ms) at the loop boundary: removes clicks from loops that are not cut on zero crossings
-        if (ctx.loopDeclick)
         {
-            const double fadeLen = juce::jmax (8.0, d->sampleRate * 0.0015);
-            const double edge = juce::jmin (frame, (double) N - frame);
-            if (edge < fadeLen)
-            {
-                const auto g = (float) (edge / fadeLen);
-                l *= g;
-                r *= g;
-            }
+            const float g = edgeGain (frame);
+            l *= g;
+            r *= g;
         }
         if (xfCount > 0)
         {
             float ol, orr;
             readStereo (xfFrom, ol, orr);
+            // the old trajectory must not run across the loop end into the next slice's attack
+            const bool crossesEnd = (inc >= 0.0) ? (xfFrom < frame - N * 0.5 || xfFrom + std::abs (inc) * xfCount >= N)
+                                                 : (xfFrom - std::abs (inc) * xfCount < 0.0);
+            const float og = crossesEnd ? 0.0f : edgeGain (xfFrom);
             const float t = 1.0f - (float) xfCount / (float) xfLen;
-            l = ol + (l - ol) * t;
-            r = orr + (r - orr) * t;
+            const float tailGain = (1.0f - t) * og;
+            l = l * t + ol * tailGain;
+            r = r * t + orr * tailGain;
             xfFrom = wrapPositive (xfFrom + inc, (double) N);
             --xfCount;
         }

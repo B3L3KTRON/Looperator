@@ -64,7 +64,8 @@ private:
     PosBar pos;
     NumBox pan;
     IconButton syncBtn, revBtn, dubBtn;
-    IconButton dice, clear, pat;
+    PlainIcon editPattern { IconButton::Pencil };
+    IconButton clear, pat;
     NumBox speed, recLen;
     UMenu fltMode;
     NumBox drive, crush;
@@ -192,6 +193,50 @@ private:
     int sch = -1;
 };
 
+/** Slice-pattern editor (pencil): 32 yellow bars = which slice plays on each step. */
+class PatternEditor : public juce::Component, private juce::Timer
+{
+public:
+    PatternEditor (BindingHub& h, int channel);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+private:
+    void timerCallback() override;
+    void edit (juce::Point<float>);
+    juce::Rectangle<int> barArea() const { return getLocalBounds().reduced (10).withTrimmedTop (30); }
+    Param& p (const juce::String& n) const { return hub.engine.params["ch" + juce::String (ch + 1) + "." + n]; }
+    BindingHub& hub;
+    const int ch;
+    MaxButton cycle, dice;
+    UMenu speed;
+    NumBox amount;
+    PlainButton linear { "linear" }, reverse { U8 ("rückwärts") };
+    int shownStep = -2;
+    juce::uint32 shownChanges = 0;
+    int lastEditStep = -1;
+};
+
+/** Performance delay pad: draw into it – the orange trail stays like on the original LCD. */
+class DelayPad : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit DelayPad (BindingHub& h);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override { strokes.clear(); repaint(); }
+    void tick();
+private:
+    void set (juce::Point<float>);
+    BindingHub& hub;
+    std::vector<std::vector<juce::Point<float>>> strokes; // normalised 0..1
+    float lastX = -1, lastY = -1;
+    bool wasActive = false, mouseActive = false;
+};
+
 /** Master phase box (the "X" box of the original) – click toggles play. */
 class PhaseBox : public juce::Component, public juce::SettableTooltipClient
 {
@@ -262,9 +307,14 @@ private:
     NumBox bdlFreq, bdlFb, bdlRet, rdlFb, rdlRand, rdlRet;
     MaxButton rdlFreeze, rdlNoTrip;
 
-    // fx / input panel
+    // delay pad panel
+    ChoiceGrid padTime;
+    DelayPad pad;
+    NumBox padDel, padFeed, padPan, padCut, padVol;
+    MaxButton padHold;
+
+    // hall / input panel
     NumBox revSize, revDamp, revRet, inMon, inA, inB, inC;
-    SelectedXY xy;
 
     // system panel
     PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" };

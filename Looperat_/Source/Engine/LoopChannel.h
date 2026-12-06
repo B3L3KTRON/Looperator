@@ -12,7 +12,8 @@ struct ChannelParams
 {
     Param *vol {}, *pan {}, *mute {}, *solo {}, *speed {}, *offset {}, *rev {}, *stut {}, *stutLen {},
           *pat {}, *patAmt {}, *crush {}, *drive {}, *fltX {}, *fltY {}, *fltMode {},
-          *sendA {}, *sendB {}, *sendC {}, *sync {}, *dub {}, *recLen {};
+          *sendA {}, *sendB {}, *sendC {}, *sync {}, *dub {}, *recLen {}, *patSpeed {};
+    Param* steps[32] {}; // slice pattern: which of 32 slices plays on each step
 };
 
 /** One of the eight loop channels (Dschihad "d_chan"). */
@@ -56,9 +57,11 @@ public:
     void armRecording (LoopData* target, bool freeLength);
     void requestStopRecording() { recStopRequested.store (true); }
 
-    void randomisePattern (float amount, juce::Random& rng);
-    void clearPattern();
-    std::array<std::atomic<int>, 16> pattern;
+    static constexpr int patternSteps = 32;
+    static const double patternSpeeds[3];  // SPEED: 1/2, 1, 2
+    /** "Rastas": random slice order – steps keep their slice, jump, or repeat the previous one. */
+    static std::array<int, patternSteps> makeRandomPattern (float amount, juce::Random& rng);
+    std::atomic<int> currentPatternStep { -1 };
 
     ChannelParams p;
 

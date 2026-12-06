@@ -150,7 +150,6 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
       syncBtn (h, p ("sync"), IconButton::Move),
       revBtn (h, p ("rev"), IconButton::Reverse),
       dubBtn (h, p ("dub"), IconButton::Hand),
-      dice (h, p ("dice"), IconButton::Pencil),
       clear (h, p ("clear"), IconButton::Cross),
       pat (h, p ("pat"), IconButton::Box),
       speed (h, p ("speed")),
@@ -231,9 +230,16 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
     syncBtn.setTooltip (U8 ("SYNC: phasenstarr zur Master-Phase (aus = frei laufender Diskplayer)"));
     revBtn.setTooltip ("Reverse");
     dubBtn.setTooltip (U8 ("Overdub: Eingang in den laufenden Loop mischen"));
-    dice.setTooltip (U8 ("Rasta-Pattern würfeln"));
+    editPattern.setTooltip (U8 ("Pattern-Editor: Slices zeichnen (CYCLE, SPEED, würfeln)"));
+    editPattern.onClick = [this]
+    {
+        select();
+        auto editor = std::make_unique<PatternEditor> (hub, ch);
+        editor->setSize (560, 230);
+        juce::CallOutBox::launchAsynchronously (std::move (editor), editPattern.getScreenBounds(), nullptr);
+    };
     clear.setTooltip (U8 ("Kanal leeren"));
-    pat.setTooltip ("Rasta-Pattern an/aus (16 Slices)");
+    pat.setTooltip ("Rasta-Pattern an/aus (CYCLE)");
     grid.setTooltip (U8 ("grid: aktuelles Grid-Segment halten (Stutter), solange gedrückt"));
     gridSize.setTooltip (U8 ("GRID SIZ: Loop in N Segmente teilen (grid hält das laufende Segment)"));
     speed.setTooltip (U8 ("PhaseDiv: Geschwindigkeit relativ zur Master-Phase"));
@@ -248,7 +254,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
 
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &star, &fileMenu, &rec, &half, &dbl, &beats, &gridSize, &grid, &lenInfo, &pos, &pan,
-             &syncBtn, &revBtn, &dubBtn, &wave, &dice, &clear, &pat, &speed, &recLen, &fltMode, &drive, &crush,
+             &syncBtn, &revBtn, &dubBtn, &wave, &editPattern, &clear, &pat, &speed, &recLen, &fltMode, &drive, &crush,
              &phase, &offset, &vol, &meter, &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &solo })
         addAndMakeVisible (c);
 }
@@ -310,7 +316,7 @@ void ClassicStrip::resized()
     dubBtn.setBounds (3, 70, 20, 20);
     wave.setBounds (26, 24, 478, 82);
 
-    dice.setBounds (3, 109, 20, 18);
+    editPattern.setBounds (3, 109, 20, 18);
     clear.setBounds (26, 109, 20, 18);
     pat.setBounds (49, 109, 20, 18);
     speed.setBounds (72, 109, 40, 18);
@@ -736,6 +742,208 @@ void SelectedXY::tick()
 }
 
 //==============================================================================
+PatternEditor::PatternEditor (BindingHub& h, int channel)
+    : hub (h), ch (channel),
+      cycle (h, h.engine.params["ch" + juce::String (channel + 1) + ".pat"], "CYCLE"),
+      dice (h, h.engine.params["ch" + juce::String (channel + 1) + ".dice"], U8 ("würfeln")),
+      speed (h, h.engine.params["ch" + juce::String (channel + 1) + ".patSpeed"]),
+      amount (h, h.engine.params["ch" + juce::String (channel + 1) + ".patAmt"])
+{
+    linear.onClick = [this] { hub.engine.resetPattern (ch); };
+    reverse.onClick = [this]
+    {
+        for (int i = 0; i < LoopChannel::patternSteps; ++i)
+            hub.engine.params.set (p ("s" + juce::String (i + 1)), (float) (LoopChannel::patternSteps - 1 - i));
+    };
+    cycle.setTooltip ("CYCLE: Pattern an/aus");
+    speed.setTooltip (U8 ("SPEED: Schrittlänge ½ / 1 / 2"));
+    amount.setTooltip (U8 ("Menge für würfeln (0 = linear, 1 = komplett zufällig)"));
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &cycle, &dice, &speed, &amount, &linear, &reverse })
+        addAndMakeVisible (c);
+    startTimerHz (30);
+}
+
+void PatternEditor::resized()
+{
+    auto r = getLocalBounds().reduced (10).removeFromTop (20);
+    r.removeFromLeft (90);
+    cycle.setBounds (r.removeFromLeft (56)); r.removeFromLeft (8);
+    speed.setBounds (r.removeFromLeft (56)); r.removeFromLeft (8);
+    dice.setBounds (r.removeFromLeft (64)); r.removeFromLeft (4);
+    amount.setBounds (r.removeFromLeft (52)); r.removeFromLeft (8);
+    linear.setBounds (r.removeFromLeft (56)); r.removeFromLeft (4);
+    reverse.setBounds (r.removeFromLeft (70));
+}
+
+void PatternEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (MaxColours::beige.darker (0.08f));
+    maxLabel (g, getLocalBounds().reduced (10).removeFromTop (20).removeFromLeft (88), "RASTA  Kanal " + juce::String (ch + 1));
+    auto area = barArea().toFloat();
+    g.setColour (MaxColours::drumBg);
+    g.fillRect (area);
+    const int n = LoopChannel::patternSteps;
+    const float w = area.getWidth() / n;
+    const int cur = hub.engine.getChannel (ch).currentPatternStep.load();
+    const bool on = p ("pat").on();
+    for (int i = 0; i < n; ++i)
+    {
+        const int v = p ("s" + juce::String (i + 1)).getIndex();
+        const float h = area.getHeight() * (v + 1) / (float) n;
+        auto bar = juce::Rectangle<float> (area.getX() + i * w + 1.0f, area.getBottom() - h, w - 2.0f, h);
+        g.setColour (i == cur ? juce::Colours::white : (on ? juce::Colour (0xfff2b630) : juce::Colour (0xffb8a060)));
+        g.fillRect (bar);
+        if (i % 8 == 0 && i > 0)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.drawVerticalLine ((int) (area.getX() + i * w), area.getY(), area.getBottom());
+        }
+    }
+    g.setColour (MaxColours::boxEdge);
+    g.drawRect (area, 1.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.7f));
+    g.setFont (maxFont (9.5f));
+    g.drawText (U8 ("zeichnen: Balkenhöhe = welches Slice auf diesem Schritt spielt"), area.reduced (4).toNearestInt(),
+                juce::Justification::topLeft);
+}
+
+void PatternEditor::edit (juce::Point<float> pt)
+{
+    auto area = barArea().toFloat();
+    const int n = LoopChannel::patternSteps;
+    const int step = juce::jlimit (0, n - 1, (int) ((pt.x - area.getX()) / (area.getWidth() / n)));
+    const int value = juce::jlimit (0, n - 1, (int) std::floor ((area.getBottom() - pt.y) / area.getHeight() * n));
+    hub.engine.params.set (p ("s" + juce::String (step + 1)), (float) value);
+    if (! p ("pat").on())
+        hub.engine.params.set (p ("pat"), 1.0f);
+    repaint();
+}
+
+void PatternEditor::mouseDown (const juce::MouseEvent& e) { if (barArea().contains (e.getPosition())) edit (e.position); }
+void PatternEditor::mouseDrag (const juce::MouseEvent& e) { edit (e.position); }
+
+void PatternEditor::timerCallback()
+{
+    const int cur = hub.engine.getChannel (ch).currentPatternStep.load();
+    const auto changes = hub.engine.params.changeCounter.load();
+    if (cur != shownStep || changes != shownChanges)
+    {
+        shownStep = cur;
+        shownChanges = changes;
+        repaint();
+    }
+}
+
+//==============================================================================
+DelayPad::DelayPad (BindingHub& h) : hub (h)
+{
+    setTooltip (U8 ("DELAY-PAD: hineinmalen = Summe ins Delay (X = Cut, Y = Feedback). Loslassen = Echos klingen aus. Doppelklick löscht die Spur."));
+}
+
+void DelayPad::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xffd9d5ca));
+    g.fillRect (r);
+    g.setColour (MaxColours::boxEdge);
+    g.drawRect (r, 1.0f);
+    auto area = r.reduced (4.0f);
+    const auto act = hub.engine.padActivity.load();
+    if (act > 0.002f)
+    {
+        g.setColour (juce::Colour (0xffe8933a).withAlpha (juce::jmin (0.25f, act)));
+        g.fillRect (area);
+    }
+    for (size_t s = 0; s < strokes.size(); ++s)
+    {
+        const auto& st = strokes[s];
+        if (st.size() < 2)
+            continue;
+        juce::Path p;
+        p.startNewSubPath (area.getX() + st[0].x * area.getWidth(), area.getBottom() - st[0].y * area.getHeight());
+        for (size_t i = 1; i < st.size(); ++i)
+            p.lineTo (area.getX() + st[i].x * area.getWidth(), area.getBottom() - st[i].y * area.getHeight());
+        const float age = (float) (strokes.size() - 1 - s) / 12.0f; // older strokes fade a little
+        g.setColour (juce::Colour (0xffe8933a).withAlpha (juce::jlimit (0.35f, 1.0f, 1.0f - age)));
+        g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    const float x = hub.engine.params["pad.x"].get(), y = hub.engine.params["pad.y"].get();
+    const bool active = hub.engine.params["pad.touch"].on() || hub.engine.params["pad.hold"].on();
+    auto pt = juce::Point<float> (area.getX() + x * area.getWidth(), area.getBottom() - y * area.getHeight());
+    g.setColour (active ? juce::Colour (0xffc8452a) : MaxColours::boxEdge.withAlpha (0.5f));
+    g.drawEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre (pt), 1.5f);
+}
+
+void DelayPad::set (juce::Point<float> p)
+{
+    auto area = getLocalBounds().toFloat().reduced (4.0f);
+    hub.engine.params.set ("pad.x", juce::jlimit (0.0f, 1.0f, (p.x - area.getX()) / area.getWidth()));
+    hub.engine.params.set ("pad.y", juce::jlimit (0.0f, 1.0f, (area.getBottom() - p.y) / area.getHeight()));
+}
+
+void DelayPad::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "PAD X (Cut): MIDI/OSC …");
+        m.addItem (2, "PAD Y (Feedback): MIDI/OSC …");
+        m.addItem (3, U8 ("PAD berühren: MIDI/OSC …"));
+        m.addItem (4, "Spur löschen");
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r)
+        {
+            if (r == 1) hub.showParamMenu (hub.engine.params["pad.x"], this);
+            if (r == 2) hub.showParamMenu (hub.engine.params["pad.y"], this);
+            if (r == 3) hub.showParamMenu (hub.engine.params["pad.touch"], this);
+            if (r == 4) { strokes.clear(); repaint(); }
+        });
+        return;
+    }
+    if (hub.handleLearnClick (hub.engine.params["pad.touch"]))
+        return;
+    mouseActive = true;
+    set (e.position);
+    hub.engine.params.set ("pad.touch", 1.0f);
+}
+
+void DelayPad::mouseDrag (const juce::MouseEvent& e)
+{
+    if (mouseActive)
+        set (e.position);
+}
+
+void DelayPad::mouseUp (const juce::MouseEvent&)
+{
+    if (mouseActive)
+        hub.engine.params.set ("pad.touch", 0.0f);
+    mouseActive = false;
+}
+
+void DelayPad::tick()
+{
+    // trail is drawn from the parameters, so MIDI/OSC gestures draw too
+    const float x = hub.engine.params["pad.x"].get(), y = hub.engine.params["pad.y"].get();
+    const bool active = hub.engine.params["pad.touch"].on() || hub.engine.params["pad.hold"].on();
+    if (active && ! wasActive)
+    {
+        strokes.emplace_back();
+        if (strokes.size() > 24)
+            strokes.erase (strokes.begin());
+    }
+    if (active && (x != lastX || y != lastY) && ! strokes.empty())
+    {
+        strokes.back().push_back ({ x, y });
+        if (strokes.back().size() > 600)
+            strokes.back().erase (strokes.back().begin());
+    }
+    if (active || wasActive || x != lastX || y != lastY || hub.engine.padActivity.load() > 0.002f)
+        repaint();
+    wasActive = active;
+    lastX = x;
+    lastY = y;
+}
+
+//==============================================================================
 void PhaseBox::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
@@ -784,8 +992,10 @@ MainComponent::MainComponent (Engine& e)
       rdlFb (hub, e.params["rdl.fb"]), rdlRand (hub, e.params["rdl.rand"]), rdlRet (hub, e.params["rdl.ret"]),
       rdlFreeze (hub, e.params["rdl.freeze"], "FREEZE"), rdlNoTrip (hub, e.params["rdl.noTrip"], "NO TRIPLETS"),
       revSize (hub, e.params["rev.size"]), revDamp (hub, e.params["rev.damp"]), revRet (hub, e.params["rev.ret"]),
+      padTime (hub, e.params["pad.time"], 8), pad (hub),
+      padDel (hub, e.params["pad.time"]), padFeed (hub, e.params["pad.y"]), padPan (hub, e.params["pad.pan"]),
+      padCut (hub, e.params["pad.x"]), padVol (hub, e.params["pad.vol"]), padHold (hub, e.params["pad.hold"], "HOLD"),
       inMon (hub, e.params["in.mon"]), inA (hub, e.params["in.sendA"]), inB (hub, e.params["in.sendB"]), inC (hub, e.params["in.sendC"]),
-      xy (hub),
       declick (hub, e.params["declick"], "DECLICK")
 {
     setOpaque (true);
@@ -936,7 +1146,8 @@ MainComponent::MainComponent (Engine& e)
     // ---- delay / fx panels -------------------------------------------------
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &bdlTime, &bdlFreq, &bdlFb, &bdlRet, &rdlFb, &rdlRand, &rdlRet, &rdlFreeze, &rdlNoTrip,
-             &revSize, &revDamp, &revRet, &inMon, &inA, &inB, &inC, &xy })
+             &revSize, &revDamp, &revRet, &inMon, &inA, &inB, &inC,
+             &padTime, &pad, &padDel, &padFeed, &padPan, &padCut, &padVol, &padHold })
         addAndMakeVisible (c);
 
     // ---- system panel ------------------------------------------------------
@@ -1025,7 +1236,7 @@ void MainComponent::tick()
     linkInfo.tick();
     sceneMenu.tick();
     sceneIndex.tick();
-    xy.tick();
+    pad.tick();
     phaseBox.tick();
     learn.toggled = hub.learnMode;
     learn.repaint();
@@ -1060,7 +1271,7 @@ void MainComponent::paint (juce::Graphics& g)
 
     // bottom panels
     const juce::Rectangle<int> panels[] = { { 12, 790, 300, 200 }, { 318, 790, 200, 200 }, { 524, 790, 202, 200 },
-                                            { 740, 790, 470, 200 }, { 1216, 790, 242, 200 } };
+                                            { 740, 790, 300, 200 }, { 1046, 790, 164, 200 }, { 1216, 790, 242, 200 } };
     for (auto& p : panels)
         paintModule (g, p.toFloat());
 
@@ -1089,16 +1300,23 @@ void MainComponent::paint (juce::Graphics& g)
     maxLabel (g, { 594, 908, 40, 14 }, "RAND");
     maxLabel (g, { 656, 908, 40, 14 }, "GAIN");
 
-    // fx panel labels
-    maxLabel (g, { 748, 794, 120, 14 }, "HALL");
-    maxLabel (g, { 748, 810, 40, 16 }, "SIZE");
-    maxLabel (g, { 748, 832, 40, 16 }, "DAMP");
-    maxLabel (g, { 748, 854, 40, 16 }, "VOL");
-    maxLabel (g, { 748, 884, 120, 14 }, "LIVE INPUT");
-    maxLabel (g, { 748, 900, 40, 16 }, "MON");
-    maxLabel (g, { 748, 922, 40, 16 }, U8 ("→ RND"));
-    maxLabel (g, { 748, 944, 40, 16 }, U8 ("→ BND"));
-    maxLabel (g, { 748, 966, 40, 16 }, U8 ("→ HAL"));
+    // delay pad labels
+    maxLabel (g, { 962, 822, 70, 12 }, "DEL", juce::Justification::centredLeft, 9.5f);
+    maxLabel (g, { 962, 854, 70, 12 }, "FEED", juce::Justification::centredLeft, 9.5f);
+    maxLabel (g, { 962, 886, 70, 12 }, "PAN", juce::Justification::centredLeft, 9.5f);
+    maxLabel (g, { 962, 918, 70, 12 }, "CUT", juce::Justification::centredLeft, 9.5f);
+    maxLabel (g, { 962, 950, 70, 12 }, "VOL", juce::Justification::centredLeft, 9.5f);
+
+    // hall / input labels
+    maxLabel (g, { 1054, 794, 120, 14 }, "HALL");
+    maxLabel (g, { 1054, 810, 40, 16 }, "SIZE");
+    maxLabel (g, { 1054, 832, 40, 16 }, "DAMP");
+    maxLabel (g, { 1054, 854, 40, 16 }, "VOL");
+    maxLabel (g, { 1054, 884, 120, 14 }, "LIVE INPUT");
+    maxLabel (g, { 1054, 900, 40, 16 }, "MON");
+    maxLabel (g, { 1054, 922, 40, 16 }, U8 ("→ RND"));
+    maxLabel (g, { 1054, 944, 40, 16 }, U8 ("→ BND"));
+    maxLabel (g, { 1054, 966, 40, 16 }, U8 ("→ HAL"));
 
     // system panel
     maxLabel (g, { 1224, 794, 200, 14 }, "SYSTEM");
@@ -1180,15 +1398,24 @@ void MainComponent::resized()
     rdlFreeze.setBounds (532, 948, 70, 18);
     rdlNoTrip.setBounds (606, 948, 108, 18);
 
-    // fx panel (740,790)
-    revSize.setBounds (790, 810, 58, 18);
-    revDamp.setBounds (790, 832, 58, 18);
-    revRet.setBounds (790, 854, 58, 18);
-    inMon.setBounds (790, 900, 58, 18);
-    inA.setBounds (790, 922, 58, 18);
-    inB.setBounds (790, 944, 58, 18);
-    inC.setBounds (790, 966, 58, 18);
-    xy.setBounds (862, 798, 340, 184);
+    // delay pad panel (740,790,300,200)
+    padTime.setBounds (748, 798, 284, 18);
+    pad.setBounds (748, 822, 206, 160);
+    padDel.setBounds (962, 836, 70, 18);
+    padFeed.setBounds (962, 868, 70, 18);
+    padPan.setBounds (962, 900, 70, 18);
+    padCut.setBounds (962, 932, 70, 18);
+    padVol.setBounds (962, 964, 34, 18);
+    padHold.setBounds (998, 964, 34, 18);
+
+    // hall / input panel (1046,790,164,200)
+    revSize.setBounds (1096, 810, 106, 18);
+    revDamp.setBounds (1096, 832, 106, 18);
+    revRet.setBounds (1096, 854, 106, 18);
+    inMon.setBounds (1096, 900, 106, 18);
+    inA.setBounds (1096, 922, 106, 18);
+    inB.setBounds (1096, 944, 106, 18);
+    inC.setBounds (1096, 966, 106, 18);
 
     // system panel (1216,790)
     learn.setBounds (1224, 810, 110, 20);

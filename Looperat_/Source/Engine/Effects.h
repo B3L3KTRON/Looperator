@@ -29,6 +29,9 @@ public:
     void reset();
     void set (Type t, float cutoffHz, float resonance) noexcept; // resonance 0..1
     void process (float& l, float& r) noexcept;
+    /** Highest gain the current setting applies at any frequency (resonance peak).
+        Feedback loops divide by this so they can never run away. */
+    float getPeakGain() const noexcept { return (type == LowPass || type == HighPass) ? juce::jmax (1.0f, 1.0f / k) : 1.0f; }
 
 private:
     double sr = 48000.0;
@@ -89,6 +92,34 @@ private:
     StereoDelayLine line;
     MorphFilter filter;
     double sr = 48000.0, currentDelay = 12000.0;
+};
+
+/** Performance delay pad (Kaoss style): while the pad is touched (or HOLD is on) the master
+    signal is fed into a tempo-synced ping-pong delay; on release only the echoes keep ringing.
+    X = cutoff of the feedback filter, Y = feedback. */
+class PadDelay
+{
+public:
+    void prepare (double sampleRate);
+    void reset();
+    struct Settings
+    {
+        double timeBeats = 0.5;
+        float feedback = 0.5f; // 0..1 (mapped to 0..0.97)
+        float cutoff = 0.7f;   // 0..1 -> 150 Hz .. 16 kHz
+        float pan = 0.5f;      // ping-pong width 0..1
+        float volume = 0.8f;   // wet level
+        bool inputOpen = false;
+    };
+    /** In-place on the master bus: adds the echoes to l/r. */
+    void process (float* l, float* r, int n, double tempo, const Settings& s) noexcept;
+    float getActivity() const noexcept { return activity; }
+
+private:
+    StereoDelayLine line;
+    MorphFilter filter;
+    double sr = 48000.0, currentDelay = 12000.0;
+    float inGain = 0.0f, activity = 0.0f;
 };
 
 /** Reverb send (efx3 replacement for "snow"). */

@@ -266,10 +266,16 @@ int main()
                 e.params.set (id + "sendB", rnd.nextFloat());
                 e.params.set (id + "sendC", rnd.nextFloat());
                 e.params.set (id + "sync", rnd.nextFloat() < 0.8f ? 1.0f : 0.0f);
-                e.getChannel (c - 1).randomisePattern (rnd.nextFloat(), rnd);
+                e.params.set (id + "patAmt", rnd.nextFloat());
+                e.randomisePattern (c - 1);
+                e.params.set (id + "patSpeed", (float) rnd.nextInt (3));
                 e.params.set (id + "pat", rnd.nextBool() ? 1.0f : 0.0f);
             }
             e.params.set ("rdl.freeze", rnd.nextFloat() < 0.2f ? 1.0f : 0.0f);
+            e.params.set ("pad.touch", rnd.nextBool() ? 1.0f : 0.0f);
+            e.params.set ("pad.x", rnd.nextFloat());
+            e.params.set ("pad.y", rnd.nextFloat());
+            e.params.set ("pad.time", (float) rnd.nextInt (8));
             e.params.set ("friction", rnd.nextFloat() < 0.3f ? rnd.nextFloat() : 0.0f);
             e.params.set ("tempo", 60.0f + rnd.nextFloat() * 140.0f);
             r.render (0.25);
@@ -277,6 +283,86 @@ int main()
         CHECK (r.finite(), "10 s Zufallsautomation: keine NaN/Inf");
         CHECK (r.out.getMagnitude (0, r.out.getNumSamples()) <= 1.0f, "Limiter hält Ausgang <= 0 dBFS");
         CHECK (r.out.getRMSLevel (0, 0, r.out.getNumSamples()) > 0.01f, "es kommt Signal raus");
+    }
+
+    std::cout << "\n[9b] Slice-Pattern (Stift-Editor)\n";
+    resetEngine (e);
+    {
+        // identity pattern = unchanged playback; pattern "all slice 1" = only the first slice repeats
+        e.setLoop (0, makeClickLoop (2.0, 120.0)); // clicks at beat 0 (loud) and beat 1 (quieter)
+        e.params.set ("play", 1.0f);
+        e.params.set ("ch1.pat", 1.0f);
+        Renderer r (e);
+        r.render (2.0);
+        auto on = r.onsets (0, r.out.getNumSamples());
+        bool aligned = true;
+        for (auto o : on)
+            aligned = aligned && std::abs (o / (SR * 0.5) - std::round (o / (SR * 0.5))) < 0.01;
+        CHECK (aligned, "lineares Pattern: Klicks exakt auf den Beats");
+        CHECK (on.size() >= 3, "lineares Pattern spielt normal (" + std::to_string (on.size()) + " Klicks)");
+        for (int st = 1; st <= 32; ++st)
+            e.params.set ("ch1.s" + juce::String (st), (st - 1) % 16 == 0 ? 0.0f : 31.0f); // step 1 & 17 -> slice 1, rest -> last (silent) slice
+        const int before = r.out.getNumSamples();
+        r.render (2.0);
+        auto on2 = r.onsets (before, r.out.getNumSamples());
+        bool onlyLoud = on2.size() >= 3;
+        for (auto o : on2)
+        {
+            onlyLoud = onlyLoud && r.out.getMagnitude (0, o, 300) > 0.4f; // only the loud first click is played
+        }
+        bool alignedDrawn = ! on2.empty();
+        for (auto o : on2)
+        {
+            const double beat = (o - before) / (SR * 0.5);
+            alignedDrawn = alignedDrawn && std::abs (beat - std::round (beat)) < 0.01;
+        }
+        CHECK (alignedDrawn, "gezeichnetes Pattern: Schläge exakt auf dem Raster");
+        CHECK (onlyLoud, "gezeichnetes Pattern greift (nur Slice 1 erklingt, " + std::to_string (on2.size()) + "x)");
+        CHECK (e.getChannel (0).currentPatternStep.load() >= 0, "Editor sieht den laufenden Schritt");
+    }
+
+    std::cout << "\n[9c] Delay-Pad\n";
+    resetEngine (e);
+    {
+        e.setLoop (0, makeClickLoop (2.0, 120.0));
+        e.params.set ("play", 1.0f);
+        e.params.set ("pad.time", 1.0f); // 0.5 beat = 250 ms
+        e.params.set ("pad.y", 0.6f);
+        Renderer r (e);
+        r.render (0.6);
+        e.params.set ("pad.touch", 1.0f);
+        r.render (0.4);
+        e.params.set ("pad.touch", 0.0f);
+        e.params.set ("ch1.mute", 1.0f); // dry signal off -> only echoes may remain
+        r.render (0.15);
+        const int s0 = r.out.getNumSamples();
+        r.render (1.0);
+        CHECK (r.out.getMagnitude (0, s0, r.out.getNumSamples() - s0) > 0.05f, "nach dem Loslassen klingen Echos nach");
+        CHECK (r.finite(), "Pad: keine NaN");
+    }
+
+    std::cout << "\n[9d] Rückkopplungen bleiben stabil (kein Aufschaukeln)\n";
+    resetEngine (e);
+    {
+        e.setLoop (0, makeClickLoop (2.0, 120.0));
+        e.params.set ("play", 1.0f);
+        for (auto id : { "ch1.sendA", "ch1.sendB" })
+            e.params.set (id, 1.0f);
+        e.params.set ("bdl.fb", 0.95f);   // maximum feedback
+        e.params.set ("rdl.fb", 0.95f);
+        e.params.set ("pad.y", 1.0f);
+        e.params.set ("pad.touch", 1.0f);
+        Renderer r (e);
+        r.render (1.0);
+        e.params.set ("pad.touch", 0.0f);
+        e.params.set ("ch1.mute", 1.0f);  // remove the source, only feedback remains
+        r.render (2.0);
+        const int s0 = r.out.getNumSamples();
+        r.render (6.0);
+        const float early = r.out.getRMSLevel (0, s0, (int) SR);
+        const float late = r.out.getRMSLevel (0, r.out.getNumSamples() - (int) SR, (int) SR);
+        CHECK (late <= early * 1.05f + 1.0e-4f, "Echos klingen aus statt sich aufzuschaukeln (RMS " + juce::String (early, 4).toStdString() + " -> " + juce::String (late, 4).toStdString() + ")");
+        CHECK (r.out.getMagnitude (0, s0, r.out.getNumSamples() - s0) < 0.99f, "kein Clipping durch Rückkopplung");
     }
 
     std::cout << "\n[10] MIDI Learn\n";

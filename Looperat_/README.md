@@ -66,7 +66,11 @@ abgespielt (Repitch) und bleibt dabei immer exakt auf dem Takt.
 - **Wellenform:** Das gerade spielende Grid-Segment ist rot/gelb, der Rest braun/weiß.
   Loops lassen sich direkt aus dem Finder auf die Wellenform ziehen.
 - **Linke Iconspalte:** ⤧ SYNC · ⟵ Reverse · ✋ Overdub.
-- **Fußzeile:** ✎ Rasta würfeln · ✕ leeren · □ Rasta an · PhaseDiv · Rec-Länge · lowpass-Menü · CL (Drive) · BIT (Crush) · PHASE / (Startversatz).
+- **Fußzeile:** ✎ Pattern-Editor · ✕ leeren · □ Pattern an · PhaseDiv · Rec-Länge · lowpass-Menü · CL (Drive) · BIT (Crush) · PHASE / (Startversatz).
+- **Pattern-Editor (✎):** 32 gelbe Balken, jeder Balken ist ein Schritt. Die Höhe bestimmt, welches der 32 Loop-Stücke auf diesem Schritt spielt.
+  Wer hineinzeichnet, schaltet das Pattern ein. CYCLE schaltet es an und aus, SPEED setzt die Schrittlänge (½ / 1 / 2).
+  „würfeln“ erzeugt ein Zufalls-Pattern, die Zahl daneben bestimmt, wie stark. „linear“ setzt zurück, „rückwärts“ spielt den Loop in Stücken rückwärts.
+  Das Pattern wird in den Szenen gespeichert.
 - **Rechte Seite jedes Kanals:** Volume, LED-Meter, CUT / RES / RND / BND / HAL, Mute, Solo.
 - **Mitte links:** INPUT-Rec-Zeile, darunter die Tabellen SETLIST, LOOPS und LOG.
 - **Mitte rechts:** Drum-Step-Sequencer mit 4 Spuren, darunter die RESAMPLE-Zeile.
@@ -74,7 +78,12 @@ abgespielt (Repitch) und bleibt dabei immer exakt auf dem Takt.
   - Tempo-Tasten; Shift+Klick speichert das aktuelle Tempo auf eine Taste.
   - Master (FRICTION, QUANT, RECORD, TCP SYNC, TEMPO, MASTER PHASE).
   - RECALL PRESET / PRES. STORE / LOAD ALL.
-  - Band Delay und Random Delay, Hall, Live-Input und das XY-Filter des gewählten Kanals.
+  - Band Delay und Random Delay.
+  - **Delay-Pad:** Wie im Original malst du mit der Maus hinein. Solange du drückst, läuft die Summe in ein Delay im Tempo:
+    X steuert den Cutoff, Y das Feedback, und die Zeit-Tasten 0.25 bis 3 setzen die Delayzeit in Beats.
+    Beim Loslassen klingen die Echos aus. Die orange Spur bleibt stehen, ein Doppelklick löscht sie.
+    HOLD hält den Eingang offen. DEL, FEED, PAN, CUT und VOL lassen sich auch direkt einstellen.
+  - Hall und Live-Input.
   - SYSTEM (MIDI LEARN, SETUP, UC-33).
 
 ## 4. Funktionen
@@ -102,6 +111,9 @@ abgespielt (Repitch) und bleibt dabei immer exakt auf dem Takt.
 | Latenzausgleich | Aufnahmen werden um Ein- und Ausgangslatenz korrigiert und sitzen damit sample-genau auf dem Raster | – (neu) |
 | Loop-Declick | 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser bei schlecht geschnittenen Loops | – (neu) |
 | Parameter-Glättung | Volume, Pan, Sends und Filter ohne Zipper-Geräusche | – (neu) |
+| Pattern-Editor | 32 Schritte von Hand zeichnen, CYCLE, SPEED, würfeln | Rasta-Pattern-Fenster |
+| Delay-Pad | Zeichen-Pad mit Delay im Tempo, Spur bleibt sichtbar | Pad unten rechts |
+| Stabile Rückkopplungen | Alle Delays begrenzen ihre Schleifenverstärkung und können sich nie selbst aufschaukeln | – (neu) |
 | Setlist / Szenen | Szenenwechsel am Takt (quantisiert), Parameter werden mitgespeichert; Live-Aufnahmen werden dabei automatisch als WAV gesichert | Preset-Menü, STORE!, RECALL |
 | Sync | intern, **Ableton Link**, externe MIDI Clock (inkl. Song Position); MIDI Clock senden | TCP SYNC, `sync~` |
 | Mitschnitt | Summe als 24-Bit-WAV nach `~/Music/Looperat/Mixdowns` | RECORD (`sfrecord~`) |
