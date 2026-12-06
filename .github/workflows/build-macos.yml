@@ -1,0 +1,39 @@
+name: Build macOS app
+
+on:
+  push:
+    paths-ignore:
+      - '*.zip'
+      - '**.md'
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: Looperat_
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Configure (Universal: arm64 + x86_64)"
+        run: cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DLOOPERAT_BUILD_TESTS=ON
+
+      - name: Build app + tests
+        run: cmake --build build -j 4
+
+      - name: Run engine tests
+        run: ./build/LooperatTests_artefacts/Release/LooperatTests
+
+      - name: Package
+        run: |
+          APP=build/Looperat_artefacts/Release/Looperat.app
+          codesign --force --deep --sign - "$APP"
+          lipo -info "$APP/Contents/MacOS/Looperat"
+          ditto -c -k --keepParent "$APP" Looperat-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Looperat-macOS
+          path: Looperat_/Looperat-macOS.zip
