@@ -87,7 +87,11 @@ bool MidiMap::handle (const juce::MidiMessage& msg)
         learnTarget.store (nullptr);
         learnCounter.fetch_add (1);
         auto desc = describe (m);
-        juce::MessageManager::callAsync ([this, target, desc] { if (onLearned) onLearned (target, desc); });
+        juce::MessageManager::callAsync ([this, target, desc, guard = alive]
+        {
+            if (*guard && onLearned) // the map may be gone by the time the message arrives
+                onLearned (target, desc);
+        });
         return true;
     }
 
