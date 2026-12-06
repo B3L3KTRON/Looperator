@@ -1,0 +1,1282 @@
+#include "MainComponent.h"
+#include "SettingsPanel.h"
+#include "ControllerWizard.h"
+
+namespace lr
+{
+using namespace MaxColours;
+
+juce::String maxNumberText (double v);
+static juce::String chParam (int ch, const char* n) { return "ch" + juce::String (ch + 1) + "." + n; }
+
+static void paintModule (juce::Graphics& g, juce::Rectangle<float> r, bool selected = false)
+{
+    g.setColour (selected ? moduleSel : module);
+    g.fillRect (r);
+    g.setColour (edge);
+    g.drawRect (r, 1.0f);
+    // light top/left bevel like the Max 4 panels
+    g.setColour (juce::Colours::white.withAlpha (0.35f));
+    g.drawHorizontalLine ((int) r.getY() + 1, r.getX() + 1, r.getRight() - 1);
+    g.drawVerticalLine ((int) r.getX() + 1, r.getY() + 1, r.getBottom() - 1);
+}
+
+//==============================================================================
+void LoopIndex::rescan (const juce::File& root, juce::AudioFormatManager& formats)
+{
+    files.clear();
+    if (! root.isDirectory())
+        return;
+    for (const auto& entry : juce::RangedDirectoryIterator (root, true, formats.getWildcardForAllFormats(), juce::File::findFiles))
+    {
+        files.add (entry.getFile());
+        if (files.size() >= 2000)
+            break;
+    }
+    struct ByPath { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFullPathName().compareNatural (b.getFullPathName()); } };
+    ByPath cmp;
+    files.sort (cmp);
+}
+
+//==============================================================================
+void ClassicWave::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    auto* d = engine.getLoop (ch);
+    auto& chan = engine.getChannel (ch);
+    const auto state = chan.recState.load();
+
+    g.setColour (cold);
+    g.fillRect (r);
+
+    if (d != nullptr && ! d->peaks.empty())
+    {
+        // hot region = the grid segment (GRID SIZ) that is currently playing
+        const float pos = chan.playPosition.load();
+        const double segFrac = 1.0 / LoopChannel::gridDivisions[juce::jlimit (0, 6, chan.p.stutLen->getIndex())];
+        float hotStart = 0.0f, hotEnd = 0.0f;
+        if (pos >= 0.0f)
+        {
+            hotStart = (float) (std::floor (pos / segFrac) * segFrac);
+            hotEnd = (float) juce::jmin (1.0, hotStart + segFrac);
+        }
+        const float x0 = r.getX() + r.getWidth() * hotStart, x1 = r.getX() + r.getWidth() * hotEnd;
+        g.setColour (hot);
+        g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x0, r.getY(), x1, r.getBottom()));
+
+        const int n = (int) d->peaks.size();
+        const float mid = r.getCentreY(), half = r.getHeight() * 0.46f;
+        for (int px = 0; px < (int) r.getWidth(); ++px)
+        {
+            const int bin = juce::jlimit (0, n - 1, px * n / juce::jmax (1, (int) r.getWidth()));
+            const float h = juce::jmax (0.5f, d->peaks[(size_t) bin] * half);
+            const float x = r.getX() + px;
+            g.setColour (x >= x0 && x < x1 ? hotWave : coldWave);
+            g.drawVerticalLine ((int) x, mid - h, mid + h);
+        }
+        if (chan.p.stut->on())
+        {
+            g.setColour (juce::Colours::white);
+            g.drawRect (juce::Rectangle<float>::leftTopRightBottom (x0, r.getY(), x1, r.getBottom()), 2.0f);
+        }
+        if (pos >= 0.0f)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            g.drawVerticalLine ((int) (r.getX() + r.getWidth() * pos), r.getY(), r.getBottom());
+        }
+    }
+    else
+    {
+        g.setColour (coldWave.withAlpha (0.55f));
+        g.setFont (maxFont (11.0f));
+        g.drawText (engine.isLoading (ch) ? U8 ("lädt …") : U8 ("Loop hierher ziehen · Klick = laden"), r, juce::Justification::centred);
+    }
+
+    if (state != LoopChannel::Idle)
+    {
+        const bool blink = (juce::Time::getMillisecondCounter() / 250) % 2 == 0;
+        g.setColour (recRed.withAlpha (state == LoopChannel::Armed ? (blink ? 0.45f : 0.15f) : 0.3f));
+        g.fillRect (r);
+        if (state == LoopChannel::Recording)
+        {
+            g.setColour (recRed);
+            g.fillRect (r.getX(), r.getBottom() - 5.0f, r.getWidth() * chan.recProgress.load(), 5.0f);
+        }
+        g.setColour (juce::Colours::white);
+        g.setFont (maxFont (12.0f, true));
+        g.drawText (state == LoopChannel::Armed ? "REC: WARTET AUF TAKT" : (chan.recFromMaster.load() ? "RESAMPLE" : "REC"),
+                    r, juce::Justification::centred);
+    }
+
+    g.setColour (dragOver ? ledYellow : boxEdge);
+    g.drawRect (r, dragOver ? 2.0f : 1.0f);
+}
+
+//==============================================================================
+void PosBar::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colours::black);
+    g.fillRect (r);
+    if (shown >= 0.0f)
+    {
+        g.setColour (box);
+        g.fillRect (r.withTrimmedLeft (r.getWidth() * shown));
+    }
+    g.setColour (boxEdge);
+    g.drawRect (r, 1.0f);
+}
+
+void PosBar::tick()
+{
+    auto p = engine.getChannel (ch).playPosition.load();
+    if (std::abs (p - shown) > 0.004f)
+    {
+        shown = p;
+        repaint();
+    }
+}
+
+//==============================================================================
+ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
+    : wave (h.engine, channel), hub (h), ch (channel), index (idx),
+      rec (h, h.engine.params[chParam (channel, "rec")], recRed),
+      half (h, p ("half"), IconButton::Letter, U8 ("½")),
+      dbl (h, p ("dbl"), IconButton::Letter, U8 ("2×")),
+      gridSize (h, p ("stutLen")),
+      grid (h, p ("stut"), "grid"),
+      pos (h.engine, channel),
+      pan (h, p ("pan")),
+      syncBtn (h, p ("sync"), IconButton::Move),
+      revBtn (h, p ("rev"), IconButton::Reverse),
+      dubBtn (h, p ("dub"), IconButton::Hand),
+      dice (h, p ("dice"), IconButton::Pencil),
+      clear (h, p ("clear"), IconButton::Cross),
+      pat (h, p ("pat"), IconButton::Box),
+      speed (h, p ("speed")),
+      recLen (h, p ("recLen")),
+      fltMode (h, p ("fltMode")),
+      drive (h, p ("drive")),
+      crush (h, p ("crush")),
+      phase (h, p ("offset"), false),
+      offset (h, p ("offset")),
+      vol (h, p ("vol"), true),
+      meter (&h.engine.getChannel (channel).meter),
+      sCut (h, p ("fltX"), true), sRes (h, p ("fltY"), true),
+      sRnd (h, p ("sendA"), true), sBand (h, p ("sendB"), true), sHall (h, p ("sendC"), true),
+      mute (h, p ("mute"), IconButton::Letter, "M"),
+      solo (h, p ("solo"), IconButton::Letter, "S")
+{
+    auto& chan = hub.engine.getChannel (ch);
+    rec.isLit = [&chan] { return chan.recState.load() != LoopChannel::Idle; };
+    rec.isBlink = [&chan] { return chan.recState.load() == LoopChannel::Armed; };
+    rec.setTooltip (U8 ("REC: Live-Aufnahme ab nächstem Takt · nochmal = am Takt beenden"));
+
+    beats.source = [this] { auto* d = hub.engine.getLoop (ch); return d ? maxNumberText (d->numBeats) : juce::String (U8 ("–")); };
+    lenInfo.source = [this]
+    {
+        auto* d = hub.engine.getLoop (ch);
+        if (d == nullptr) return juce::String (U8 ("–"));
+        return juce::String (d->numBeats * 60.0 / juce::jmax (20.0, hub.engine.clock.getTempo()), 2);
+    };
+    offset.format = [] (float v) { return juce::String ((int) v); };
+    pan.format = [] (float v) { return juce::String (v, 2); };
+    recLen.format = [this] (float v) { auto i = (int) v; return i == 0 ? juce::String ("frei") : juce::String (LoopChannel::recBars[i]) + "T"; };
+    speed.format = [] (float v) { static const char* s[] = { "0.25", "0.5", "1.", "2.", "4." }; return juce::String (s[juce::jlimit (0, 4, (int) v)]); };
+
+    fileMenu.getText = [this] { auto* d = hub.engine.getLoop (ch); return d ? d->name + (d->file.existsAsFile() ? "." + d->file.getFileExtension().trimCharactersAtStart (".") : juce::String()) : juce::String ("(leer)"); };
+    fileMenu.fillMenu = [this] (juce::PopupMenu& m)
+    {
+        m.addItem (-1, U8 ("Datei wählen …"));
+        m.addItem (-2, U8 ("Kanal leeren"));
+        m.addSeparator();
+        juce::String lastDir;
+        juce::PopupMenu sub;
+        auto flush = [&]
+        {
+            if (sub.getNumItems() > 0)
+                m.addSubMenu (lastDir, sub);
+            sub = {};
+        };
+        for (int i = 0; i < index.files.size(); ++i)
+        {
+            auto f = index.files[i];
+            auto dir = f.getParentDirectory().getRelativePathFrom (hub.engine.loopsRoot);
+            if (dir == ".")
+            {
+                m.addItem (i + 1, f.getFileName());
+                continue;
+            }
+            if (dir != lastDir)
+            {
+                flush();
+                lastDir = dir;
+            }
+            sub.addItem (i + 1, f.getFileName());
+        }
+        flush();
+    };
+    fileMenu.onPick = [this] (int r)
+    {
+        select();
+        if (r == -1) wave.openChooser();
+        else if (r == -2) hub.engine.clearChannel (ch);
+        else if (juce::isPositiveAndBelow (r - 1, index.files.size())) hub.engine.loadFile (ch, index.files[r - 1]);
+    };
+    fileMenu.setTooltip (U8 ("Loop aus dem Loop-Ordner wählen (wie das Dschihad-Menü)"));
+    star.onClick = [this] { select(); wave.openChooser(); };
+    star.setTooltip (U8 ("Loop laden …"));
+    wave.onInteraction = [this] { select(); };
+
+    syncBtn.setTooltip (U8 ("SYNC: phasenstarr zur Master-Phase (aus = frei laufender Diskplayer)"));
+    revBtn.setTooltip ("Reverse");
+    dubBtn.setTooltip (U8 ("Overdub: Eingang in den laufenden Loop mischen"));
+    dice.setTooltip (U8 ("Rasta-Pattern würfeln"));
+    clear.setTooltip (U8 ("Kanal leeren"));
+    pat.setTooltip ("Rasta-Pattern an/aus (16 Slices)");
+    grid.setTooltip (U8 ("grid: aktuelles Grid-Segment halten (Stutter), solange gedrückt"));
+    gridSize.setTooltip (U8 ("GRID SIZ: Loop in N Segmente teilen (grid hält das laufende Segment)"));
+    speed.setTooltip (U8 ("PhaseDiv: Geschwindigkeit relativ zur Master-Phase"));
+    recLen.setTooltip (U8 ("Aufnahmelänge in Takten"));
+    phase.setTooltip (U8 ("PHASE: Startversatz in 16teln"));
+    sCut.setTooltip ("Filter Cutoff"); sRes.setTooltip ("Filter Resonanz");
+    sRnd.setTooltip ("Send Random Delay"); sBand.setTooltip ("Send Band Delay"); sHall.setTooltip ("Send Hall");
+    vol.setTooltip ("Volume Kanal " + juce::String (ch + 1));
+    pan.setTooltip ("Pan");
+    beats.setTooltip (U8 ("Loop-Länge in Beats (½ / 2× zum Korrigieren)"));
+    lenInfo.setTooltip (U8 ("Loop-Länge in Sekunden beim aktuellen Tempo"));
+
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &star, &fileMenu, &rec, &half, &dbl, &beats, &gridSize, &grid, &lenInfo, &pos, &pan,
+             &syncBtn, &revBtn, &dubBtn, &wave, &dice, &clear, &pat, &speed, &recLen, &fltMode, &drive, &crush,
+             &phase, &offset, &vol, &meter, &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &solo })
+        addAndMakeVisible (c);
+}
+
+void ClassicStrip::select()
+{
+    hub.engine.params.set ("sel", (float) ch);
+}
+
+void ClassicStrip::mouseDown (const juce::MouseEvent&)
+{
+    select();
+}
+
+void ClassicStrip::tick()
+{
+    wave.tick();
+    pos.tick();
+    beats.tick();
+    lenInfo.tick();
+    fileMenu.tick();
+    meter.tick();
+    const bool sel = hub.engine.getSelectedChannel() == ch;
+    if (sel != shownSelected)
+    {
+        shownSelected = sel;
+        repaint();
+    }
+}
+
+void ClassicStrip::paint (juce::Graphics& g)
+{
+    paintModule (g, getLocalBounds().toFloat(), shownSelected);
+    maxLabel (g, { 350, 3, 52, 18 }, "GRID SIZ");
+    maxLabel (g, { 229, 109, 16, 18 }, "CL");
+    maxLabel (g, { 287, 109, 21, 18 }, "BIT");
+    maxLabel (g, { 350, 109, 46, 18 }, "PHASE /");
+    static const char* lbl[] = { "CUT", "RES", "RND", "BND", "HAL" };
+    for (int i = 0; i < 5; ++i)
+        maxLabel (g, { 548 + i * 28, 95, 24, 11 }, lbl[i], juce::Justification::centred, 8.5f);
+}
+
+void ClassicStrip::resized()
+{
+    star.setBounds (3, 3, 20, 18);
+    fileMenu.setBounds (26, 3, 220, 18);
+    rec.setBounds (250, 3, 18, 18);
+    half.setBounds (271, 3, 16, 18);
+    dbl.setBounds (289, 3, 16, 18);
+    beats.setBounds (308, 3, 38, 18);
+    gridSize.setBounds (404, 3, 44, 18);
+    grid.setBounds (452, 3, 46, 18);
+    lenInfo.setBounds (512, 3, 52, 18);
+    pos.setBounds (568, 3, 58, 18);
+    pan.setBounds (630, 3, 56, 18);
+
+    syncBtn.setBounds (3, 24, 20, 20);
+    revBtn.setBounds (3, 47, 20, 20);
+    dubBtn.setBounds (3, 70, 20, 20);
+    wave.setBounds (26, 24, 478, 82);
+
+    dice.setBounds (3, 109, 20, 18);
+    clear.setBounds (26, 109, 20, 18);
+    pat.setBounds (49, 109, 20, 18);
+    speed.setBounds (72, 109, 40, 18);
+    recLen.setBounds (115, 109, 44, 18);
+    fltMode.setBounds (162, 109, 64, 18);
+    drive.setBounds (246, 109, 38, 18);
+    crush.setBounds (308, 109, 38, 18);
+    phase.setBounds (396, 109, 70, 18);
+    offset.setBounds (469, 109, 35, 18);
+
+    vol.setBounds (512, 24, 20, 103);
+    meter.setBounds (535, 24, 9, 103);
+    MaxSlider* s[] = { &sCut, &sRes, &sRnd, &sBand, &sHall };
+    for (int i = 0; i < 5; ++i)
+        s[i]->setBounds (548 + i * 28, 24, 24, 70);
+    mute.setBounds (548, 109, 66, 18);
+    solo.setBounds (618, 109, 68, 18);
+}
+
+juce::String maxNumberText (double v)
+{
+    if (std::abs (v - std::round (v)) < 1.0e-6)
+        return juce::String ((int) std::round (v));
+    return juce::String (v, 2);
+}
+
+//==============================================================================
+void StepLanes::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (drumBg);
+    g.fillRect (r);
+    auto& dp = engine.getDrums().p;
+    const float laneH = r.getHeight() / DrumSeq::numVoices;
+    const float cellW = r.getWidth() / DrumSeq::numSteps;
+    const int cur = engine.getDrums().currentStep.load();
+
+    for (int st = 0; st < DrumSeq::numSteps; ++st)
+    {
+        if (st == cur)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.fillRect (r.getX() + st * cellW, r.getY(), cellW, r.getHeight());
+        }
+        if (st % 4 == 0 && st > 0)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.drawVerticalLine ((int) (r.getX() + st * cellW), r.getY(), r.getBottom());
+        }
+    }
+    for (int v = 0; v < DrumSeq::numVoices; ++v)
+    {
+        auto laneRect = juce::Rectangle<float> (r.getX(), r.getY() + v * laneH, r.getWidth(), laneH);
+        for (int st = 0; st < DrumSeq::numSteps; ++st)
+        {
+            const float vel = dp.steps[v][st]->get();
+            if (vel <= 0.001f)
+                continue;
+            auto cell = juce::Rectangle<float> (laneRect.getX() + st * cellW + 1.5f, laneRect.getY() + 1.0f, cellW - 3.0f, laneH - 2.0f);
+            g.setColour (MaxColours::lane[v].withAlpha (st == cur ? 1.0f : 0.92f));
+            g.fillRect (cell.withTop (cell.getBottom() - cell.getHeight() * vel));
+        }
+        // level line (as in the original)
+        const float ly = laneRect.getBottom() - 1.0f - (laneH - 2.0f) * dp.level[v]->get();
+        g.setColour (MaxColours::lane[v]);
+        g.drawLine (laneRect.getX(), ly, laneRect.getRight(), ly, 1.6f);
+        g.setColour (juce::Colours::black.withAlpha (0.4f));
+        g.drawHorizontalLine ((int) laneRect.getBottom(), laneRect.getX(), laneRect.getRight());
+    }
+    g.setColour (boxEdge);
+    g.drawRect (r, 1.0f);
+}
+
+void StepLanes::edit (const juce::MouseEvent& e, bool start)
+{
+    auto r = getLocalBounds().toFloat();
+    const float laneH = r.getHeight() / DrumSeq::numVoices;
+    const float cellW = r.getWidth() / DrumSeq::numSteps;
+    if (start)
+    {
+        dragLane = juce::jlimit (0, DrumSeq::numVoices - 1, (int) (e.position.y / laneH));
+        erase = e.mods.isPopupMenu() || e.mods.isAltDown();
+    }
+    const int st = juce::jlimit (0, DrumSeq::numSteps - 1, (int) (e.position.x / cellW));
+    const float laneTop = dragLane * laneH;
+    float vel = juce::jlimit (0.0f, 1.0f, 1.0f - (e.position.y - laneTop) / laneH);
+    if (erase || vel < 0.08f)
+        vel = 0.0f;
+    engine.params.set (*engine.getDrums().p.steps[dragLane][st], vel);
+    repaint();
+}
+
+void StepLanes::mouseDown (const juce::MouseEvent& e) { edit (e, true); }
+void StepLanes::mouseDrag (const juce::MouseEvent& e) { edit (e, false); }
+
+void StepLanes::tick()
+{
+    const int cur = engine.getDrums().currentStep.load();
+    const auto changes = engine.params.changeCounter.load();
+    if (cur != shownStep || changes != shownChanges)
+    {
+        shownStep = cur;
+        shownChanges = changes;
+        repaint();
+    }
+}
+
+//==============================================================================
+DrumPanel::DrumPanel (BindingHub& h)
+    : hub (h), lanes (h.engine),
+      swing (h, h.engine.params["drum.swing"]),
+      fltMode (h, h.engine.params["drum.fltMode"]),
+      drive (h, h.engine.params["drum.drive"]),
+      crush (h, h.engine.params["drum.crush"]),
+      vol (h, h.engine.params["drum.vol"], true),
+      meter (&h.engine.getDrums().meter),
+      sCut (h, h.engine.params["drum.fltX"], true), sRes (h, h.engine.params["drum.fltY"], true),
+      sRnd (h, h.engine.params["drum.sendA"], true), sBand (h, h.engine.params["drum.sendB"], true),
+      sHall (h, h.engine.params["drum.sendC"], true),
+      mute (h, h.engine.params["drum.mute"], IconButton::Letter, "M"),
+      power (h, h.engine.params["drum.on"], IconButton::Power)
+{
+    for (int v = 0; v < 4; ++v)
+    {
+        auto m = std::make_unique<FreeMenu>();
+        m->getText = [this, v] { auto* d = hub.engine.getDrums().samples[(size_t) v].load(); return d ? d->name : juce::String (U8 ("–")); };
+        m->fillMenu = [] (juce::PopupMenu& pm) { pm.addItem (1, U8 ("Sample wählen …")); pm.addItem (2, U8 ("Eingebauter Sound")); };
+        m->onPick = [this, v] (int r) { if (r == 1) chooseSample (v); else hub.engine.setBuiltinDrum (v); };
+        m->setTooltip (U8 ("Sample für Spur ") + juce::String (v + 1) + U8 (" · Datei hierher ziehen"));
+        addAndMakeVisible (*m);
+        names[(size_t) v] = std::move (m);
+        auto lv = std::make_unique<NumBox> (h, *h.engine.getDrums().p.level[v]);
+        addAndMakeVisible (*lv);
+        levels[(size_t) v] = std::move (lv);
+    }
+    star.onClick = [this] { for (int v = 0; v < 4; ++v) hub.engine.setBuiltinDrum (v); };
+    star.setTooltip (U8 ("Eingebautes Kit laden (BD · Clap · Rim · Hat)"));
+    clearBtn.onClick = [this]
+    {
+        for (int v = 0; v < DrumSeq::numVoices; ++v)
+            for (int s = 0; s < DrumSeq::numSteps; ++s)
+                hub.engine.params.set (*hub.engine.getDrums().p.steps[v][s], 0.0f);
+    };
+    clearBtn.setTooltip (U8 ("Pattern löschen"));
+    stepInfo.source = [this] { auto s = hub.engine.getDrums().currentStep.load(); return s < 0 ? juce::String (U8 ("–")) : juce::String (s + 1); };
+    swing.setTooltip ("Swing");
+    power.setTooltip (U8 ("Step-Sequencer an/aus"));
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &star, &lanes, &clearBtn, &swing, &fltMode, &drive, &crush, &stepInfo, &vol, &meter,
+             &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &power })
+        addAndMakeVisible (c);
+}
+
+void DrumPanel::chooseSample (int v)
+{
+    chooser = std::make_unique<juce::FileChooser> ("Drum-Sample " + juce::String (v + 1), hub.engine.loopsRoot,
+                                                   hub.engine.formats.getWildcardForAllFormats());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this, v] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) hub.engine.loadDrumSample (v, fc.getResult()); });
+}
+
+void DrumPanel::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    // drop on a name box -> that voice; elsewhere -> fill voices from the first
+    int voice = 0;
+    for (int v = 0; v < 4; ++v)
+        if (names[(size_t) v]->getBounds().expanded (2).contains (x, y))
+            voice = v;
+    for (auto& f : files)
+        if (voice < 4)
+            hub.engine.loadDrumSample (voice++, juce::File (f));
+}
+
+void DrumPanel::tick()
+{
+    lanes.tick();
+    meter.tick();
+    stepInfo.tick();
+    for (auto& n : names)
+        n->tick();
+}
+
+void DrumPanel::paint (juce::Graphics& g)
+{
+    paintModule (g, getLocalBounds().toFloat());
+    maxLabel (g, { 229, 155, 14, 18 }, "C");
+    maxLabel (g, { 287, 155, 21, 18 }, "BIT");
+    maxLabel (g, { 350, 155, 46, 18 }, "STEP");
+    static const char* lbl[] = { "CUT", "RES", "RND", "BND", "HAL" };
+    for (int i = 0; i < 5; ++i)
+        maxLabel (g, { 548 + i * 28, 141, 24, 11 }, lbl[i], juce::Justification::centred, 8.5f);
+}
+
+void DrumPanel::resized()
+{
+    star.setBounds (3, 3, 20, 18);
+    for (int v = 0; v < 4; ++v)
+        names[(size_t) v]->setBounds (26 + v * 120, 3, 116, 18);
+    for (int v = 0; v < 4; ++v)
+        levels[(size_t) v]->setBounds (3, 24 + v * 32 + 7, 22, 18);
+    lanes.setBounds (26, 24, 478, 128);
+    clearBtn.setBounds (3, 155, 20, 18);
+    swing.setBounds (72, 155, 40, 18);
+    fltMode.setBounds (162, 155, 64, 18);
+    drive.setBounds (246, 155, 38, 18);
+    crush.setBounds (308, 155, 38, 18);
+    stepInfo.setBounds (396, 155, 50, 18);
+
+    vol.setBounds (512, 24, 20, 149);
+    meter.setBounds (535, 24, 9, 149);
+    MaxSlider* s[] = { &sCut, &sRes, &sRnd, &sBand, &sHall };
+    for (int i = 0; i < 5; ++i)
+        s[i]->setBounds (548 + i * 28, 24, 24, 115);
+    mute.setBounds (548, 155, 66, 18);
+    power.setBounds (618, 155, 68, 18);
+}
+
+//==============================================================================
+RecRow::RecRow (BindingHub& h, bool rs)
+    : hub (h), resample (rs),
+      rec (h, h.engine.params[rs ? "rec.master" : "rec.in"], recRed),
+      meter (rs ? &h.engine.meterL : &h.engine.inputMeter, false)
+{
+    rec.isLit = [this]
+    {
+        auto& c = hub.engine.getChannel (hub.engine.getSelectedChannel());
+        return c.recState.load() != LoopChannel::Idle && c.recFromMaster.load() == resample;
+    };
+    rec.isBlink = [this]
+    {
+        auto& c = hub.engine.getChannel (hub.engine.getSelectedChannel());
+        return c.recState.load() == LoopChannel::Armed && c.recFromMaster.load() == resample;
+    };
+    rec.setTooltip (resample ? U8 ("RESAMPLE: Summe ab nächstem Takt in den gewählten Kanal aufnehmen · nochmal = am Takt beenden")
+                             : U8 ("REC: Eingang ab nächstem Takt in den gewählten Kanal aufnehmen · nochmal = am Takt beenden"));
+    target.getText = [this]
+    {
+        const int ch = hub.engine.getSelectedChannel();
+        auto& p = hub.engine.params[chParam (ch, "recLen")];
+        return juce::String (resample ? U8 ("SUMME") : U8 ("INPUT")) + U8 (" → Kanal ") + juce::String (ch + 1) + "   (" + p.getText() + ")";
+    };
+    target.fillMenu = [this] (juce::PopupMenu& m)
+    {
+        const int cur = hub.engine.getSelectedChannel();
+        for (int c = 0; c < 8; ++c)
+            m.addItem (c + 1, U8 ("Ziel: Kanal ") + juce::String (c + 1), true, c == cur);
+        m.addSeparator();
+        auto& p = hub.engine.params[chParam (cur, "recLen")];
+        for (int i = 0; i < p.choices.size(); ++i)
+            m.addItem (100 + i, U8 ("Länge: ") + p.choices[i], true, i == p.getIndex());
+    };
+    target.onPick = [this] (int r)
+    {
+        if (r >= 100) hub.engine.params.set (chParam (hub.engine.getSelectedChannel(), "recLen"), (float) (r - 100));
+        else hub.engine.params.set ("sel", (float) (r - 1));
+    };
+    stateInfo.source = [this]
+    {
+        auto& c = hub.engine.getChannel (hub.engine.getSelectedChannel());
+        if (c.recFromMaster.load() != resample) return juce::String ("bereit");
+        switch (c.recState.load())
+        {
+            case LoopChannel::Armed: return U8 ("wartet auf Takt");
+            case LoopChannel::Recording: return "REC " + juce::String ((int) (c.recProgress.load() * 100)) + "%";
+            default: return juce::String ("bereit");
+        }
+    };
+    cancel.onClick = [this]
+    {
+        const int ch = hub.engine.getSelectedChannel();
+        if (hub.engine.getChannel (ch).recState.load() == LoopChannel::Armed)
+            hub.engine.armOrStopRecording (ch, resample);
+    };
+    cancel.setTooltip (U8 ("Scharfgeschaltete Aufnahme abbrechen"));
+
+    if (! resample)
+    {
+        a = std::make_unique<NumBox> (h, h.engine.params["in.sendA"]);
+        b = std::make_unique<NumBox> (h, h.engine.params["in.sendB"]);
+        c = std::make_unique<NumBox> (h, h.engine.params["in.sendC"]);
+        gain = std::make_unique<NumBox> (h, h.engine.params["in.mon"]);
+        for (auto* nb : { a.get(), b.get(), c.get(), gain.get() })
+            addAndMakeVisible (nb);
+    }
+    for (juce::Component* comp : std::initializer_list<juce::Component*> { &rec, &target, &stateInfo, &meter, &cancel })
+        addAndMakeVisible (comp);
+}
+
+void RecRow::tick()
+{
+    target.tick();
+    stateInfo.tick();
+    meter.tick();
+    rec.refresh();
+}
+
+void RecRow::paint (juce::Graphics& g)
+{
+    paintModule (g, getLocalBounds().toFloat());
+    if (! resample)
+    {
+        maxLabel (g, { 392, 3, 12, 18 }, "A");
+        maxLabel (g, { 452, 3, 12, 18 }, "B");
+        maxLabel (g, { 512, 3, 12, 18 }, "C");
+        maxLabel (g, { 26, 25, 40, 18 }, "GAIN");
+        maxLabel (g, { 120, 25, 400, 18 }, U8 ("A/B/C = Eingang in Random Delay / Band Delay / Hall · GAIN = Monitor"));
+    }
+    else
+        maxLabel (g, { 26, 25, 500, 18 }, U8 ("Resampling: nimmt die Summe (inkl. Effekte) in den gelben Kanal auf"));
+}
+
+void RecRow::resized()
+{
+    rec.setBounds (3, 3, 18, 18);
+    target.setBounds (26, 3, 240, 18);
+    stateInfo.setBounds (270, 3, 116, 18);
+    if (! resample)
+    {
+        a->setBounds (404, 3, 44, 18);
+        b->setBounds (464, 3, 44, 18);
+        c->setBounds (524, 3, 44, 18);
+        gain->setBounds (68, 25, 44, 18);
+        meter.setBounds (576, 4, 110, 16);
+    }
+    else
+        meter.setBounds (392, 4, 294, 16);
+    cancel.setBounds (3, 25, 18, 18);
+}
+
+//==============================================================================
+BeigeTable::BeigeTable (const juce::String& t) : title (t)
+{
+    list.setRowHeight (17);
+    list.setColour (juce::ListBox::backgroundColourId, beige);
+    list.setColour (juce::ListBox::outlineColourId, boxEdge);
+    list.setOutlineThickness (1);
+    list.setWantsKeyboardFocus (false);
+    addAndMakeVisible (list);
+}
+
+void BeigeTable::paint (juce::Graphics& g)
+{
+    maxLabel (g, getLocalBounds().removeFromTop (14), title, juce::Justification::centredLeft, 9.5f);
+}
+
+void BeigeTable::resized()
+{
+    list.setBounds (getLocalBounds().withTrimmedTop (14));
+}
+
+void BeigeTable::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    g.setColour (selected ? juce::Colour (0xfff0d48a) : beige);
+    g.fillRect (0, 0, w, h);
+    g.setColour (beigeLine);
+    g.drawHorizontalLine (h - 1, 0.0f, (float) w);
+    if (rowMark)
+        if (auto c = rowMark (row); ! c.isTransparent())
+        {
+            g.setColour (c);
+            g.fillRect (0, 0, 5, h);
+        }
+    g.setColour (text);
+    g.setFont (maxFont (10.5f));
+    g.drawFittedText (rowText ? rowText (row) : juce::String(), juce::Rectangle<int> (8, 0, w - 10, h), juce::Justification::centredLeft, 1, 0.8f);
+}
+
+//==============================================================================
+void SelectedXY::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (box);
+    g.fillRect (r);
+    g.setColour (boxEdge);
+    g.drawRect (r, 1.0f);
+    const int ch = hub.engine.getSelectedChannel();
+    auto& px = hub.engine.params[chParam (ch, "fltX")];
+    auto& py = hub.engine.params[chParam (ch, "fltY")];
+    auto& pm = hub.engine.params[chParam (ch, "fltMode")];
+    g.setColour (juce::Colours::black.withAlpha (0.12f));
+    for (int i = 1; i < 4; ++i)
+    {
+        g.drawVerticalLine ((int) (r.getX() + r.getWidth() * i / 4), r.getY(), r.getBottom());
+        g.drawHorizontalLine ((int) (r.getY() + r.getHeight() * i / 4), r.getX(), r.getRight());
+    }
+    auto area = r.reduced (8.0f);
+    auto pt = juce::Point<float> (area.getX() + px.get() * area.getWidth(), area.getBottom() - py.get() * area.getHeight());
+    g.setColour (text);
+    g.drawLine (pt.x, r.getY(), pt.x, r.getBottom(), 0.6f);
+    g.drawLine (r.getX(), pt.y, r.getRight(), pt.y, 0.6f);
+    g.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre (pt));
+    maxLabel (g, getLocalBounds().reduced (6, 3).removeFromTop (14),
+              "FILTER XY  Kanal " + juce::String (ch + 1) + "  (" + pm.getText() + ")  X = Cutoff  Y = Resonanz", juce::Justification::centredLeft, 9.5f);
+}
+
+void SelectedXY::set (juce::Point<float> p)
+{
+    auto area = getLocalBounds().toFloat().reduced (8.0f);
+    const int ch = hub.engine.getSelectedChannel();
+    hub.engine.params.set (chParam (ch, "fltX"), juce::jlimit (0.0f, 1.0f, (p.x - area.getX()) / area.getWidth()));
+    hub.engine.params.set (chParam (ch, "fltY"), juce::jlimit (0.0f, 1.0f, (area.getBottom() - p.y) / area.getHeight()));
+}
+
+void SelectedXY::mouseDown (const juce::MouseEvent& e) { set (e.position); }
+
+void SelectedXY::mouseDoubleClick (const juce::MouseEvent&)
+{
+    const int ch = hub.engine.getSelectedChannel();
+    const int mode = hub.engine.params[chParam (ch, "fltMode")].getIndex();
+    hub.engine.params.set (chParam (ch, "fltX"), mode == 3 ? 0.5f : (mode == 1 ? 0.0f : 1.0f));
+    hub.engine.params.set (chParam (ch, "fltY"), 0.0f);
+}
+
+void SelectedXY::tick()
+{
+    const int ch = hub.engine.getSelectedChannel();
+    const float x = hub.engine.params[chParam (ch, "fltX")].get(), y = hub.engine.params[chParam (ch, "fltY")].get();
+    if (x != sx || y != sy || ch != sch)
+    {
+        sx = x; sy = y; sch = ch;
+        repaint();
+    }
+}
+
+//==============================================================================
+void PhaseBox::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (box);
+    g.fillRect (r);
+    g.setColour (boxEdge);
+    g.drawRect (r, 1.0f);
+    // the original "X": diagonals; while playing a bar sweeps the phase of the current bar
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.drawLine (r.getX(), r.getY(), r.getRight(), r.getBottom(), 1.0f);
+    g.drawLine (r.getX(), r.getBottom(), r.getRight(), r.getY(), 1.0f);
+    if (engine.clock.isPlaying())
+    {
+        const double beat = engine.clock.getBeat();
+        const float ph = (float) (std::fmod (beat, 4.0) / 4.0);
+        g.setColour (hot);
+        g.fillRect (r.reduced (2.0f).withWidth ((r.getWidth() - 4.0f) * ph));
+        g.setColour (text);
+        g.setFont (maxFont (12.0f, true));
+        g.drawText (juce::String ((int) std::floor (beat / 4.0) + 1) + "." + juce::String ((int) std::fmod (beat, 4.0) + 1),
+                    r, juce::Justification::centred);
+    }
+}
+
+void PhaseBox::mouseDown (const juce::MouseEvent&)
+{
+    engine.params.set ("play", engine.params["play"].on() ? 0.0f : 1.0f);
+}
+
+//==============================================================================
+MainComponent::MainComponent (Engine& e)
+    : engine (e),
+      recIn (hub, false), recMaster (hub, true), drums (hub),
+      master (hub, e.params["master"], true),
+      meterL (&e.meterL), meterR (&e.meterR),
+      friction (hub, e.params["friction"], false),
+      quant (hub, e.params["quant"]), clockSrc (hub, e.params["clock"]),
+      limiter (hub, e.params["limiter"], "LIMIT"), clockOut (hub, e.params["clockOut"], "CLK OUT"),
+      tap (hub, e.params["tap"], "tap"), panic (hub, e.params["panic"], "PANIK!", true),
+      muteAll (hub, e.params["muteAll"], "ALL MUTE"),
+      recOut (hub, e.params["recOut"], recRed), play (hub, e.params["play"], ledGreen),
+      tempo (hub, e.params["tempo"]),
+      phaseBox (e),
+      bdlTime (hub, e.params["bdl.time"], 4),
+      bdlFreq (hub, e.params["bdl.freq"]), bdlFb (hub, e.params["bdl.fb"]), bdlRet (hub, e.params["bdl.ret"]),
+      rdlFb (hub, e.params["rdl.fb"]), rdlRand (hub, e.params["rdl.rand"]), rdlRet (hub, e.params["rdl.ret"]),
+      rdlFreeze (hub, e.params["rdl.freeze"], "FREEZE"), rdlNoTrip (hub, e.params["rdl.noTrip"], "NO TRIPLETS"),
+      revSize (hub, e.params["rev.size"]), revDamp (hub, e.params["rev.damp"]), revRet (hub, e.params["rev.ret"]),
+      inMon (hub, e.params["in.mon"]), inA (hub, e.params["in.sendA"]), inB (hub, e.params["in.sendB"]), inC (hub, e.params["in.sendC"]),
+      xy (hub),
+      declick (hub, e.params["declick"], "DECLICK")
+{
+    setOpaque (true);
+    loopIndex.rescan (engine.loopsRoot, engine.formats);
+
+    for (int c = 0; c < Engine::numChannels; ++c)
+    {
+        auto* s = strips.add (new ClassicStrip (hub, c, loopIndex));
+        s->wave.getBrowserSelection = [this]
+        {
+            auto r = loopTable.getSelectedRow();
+            return juce::isPositiveAndBelow (r, loopIndex.files.size()) ? loopIndex.files[r] : juce::File();
+        };
+        addAndMakeVisible (s);
+    }
+    addAndMakeVisible (recIn);
+    addAndMakeVisible (recMaster);
+    addAndMakeVisible (drums);
+
+    // ---- tables ------------------------------------------------------------
+    setTable.numRows = [this] { return (int) engine.scenes.scenes.size(); };
+    setTable.rowText = [this] (int r)
+    {
+        const auto& s = engine.scenes.scenes[(size_t) r];
+        return juce::String (r + 1) + " - " + s.name + (s.tempo > 0.0 ? "   " + juce::String (s.tempo, 1) : juce::String());
+    };
+    setTable.rowMark = [this] (int r)
+    {
+        if (r == engine.scenes.current) return hot;
+        if (r == engine.scenes.queued) return (juce::Time::getMillisecondCounter() / 250) % 2 ? ledYellow : juce::Colours::transparentBlack;
+        return juce::Colours::transparentBlack;
+    };
+    setTable.onDoubleClick = [this] (int r) { engine.launchScene (r); };
+    setTable.onSelect = [this] (int r) { pickedScene = r; };
+
+    loopTable.numRows = [this] { return loopIndex.files.size(); };
+    loopTable.rowText = [this] (int r) { return loopIndex.files[r].getRelativePathFrom (engine.loopsRoot); };
+    loopTable.onDoubleClick = [this] (int r) { engine.loadFile (engine.getSelectedChannel(), loopIndex.files[r]); };
+    loopTable.dragDescription = [this] (int r) { return "loopfile:" + loopIndex.files[r].getFullPathName(); };
+
+    logTable.numRows = [this] { return logLines.size(); };
+    logTable.rowText = [this] (int r) { return logLines[r]; };
+
+    loopRead.onClick = [this] { loopIndex.rescan (engine.loopsRoot, engine.formats); loopTable.update(); log (juce::String (loopIndex.files.size()) + " Loops gefunden"); };
+    loopRead.setTooltip ("Loop-Ordner neu einlesen");
+    loopFolder.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> (U8 ("Loop-Ordner wählen"), engine.loopsRoot);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  if (fc.getResult().isDirectory())
+                                  {
+                                      engine.loopsRoot = fc.getResult();
+                                      loopRead.onClick();
+                                  }
+                              });
+    };
+    loopFolder.setTooltip (U8 ("Loop-Ordner wählen (z. B. dein alter Dschihad-LOOPS-Ordner)"));
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &setTable, &loopTable, &logTable, &loopFolder, &loopRead })
+        addAndMakeVisible (c);
+
+    // ---- tempo buttons -----------------------------------------------------
+    for (int i = 0; i < (int) engine.tempoPresets.size(); ++i)
+    {
+        auto* b = tempoButtons.add (new PlainButton (juce::String (engine.tempoPresets[(size_t) i], 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")));
+        b->onClick = [this, i]
+        {
+            if (juce::ModifierKeys::currentModifiers.isShiftDown())
+            {
+                engine.tempoPresets[(size_t) i] = engine.params["tempo"].get();
+                tempoButtons[i]->label = juce::String (engine.tempoPresets[(size_t) i], 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+                tempoButtons[i]->repaint();
+                engine.saveSettings();
+            }
+            else
+                engine.params.set ("tempo", engine.tempoPresets[(size_t) i]);
+        };
+        b->setTooltip (U8 ("Klick = Tempo setzen · Shift+Klick = aktuelles Tempo hier speichern"));
+        addAndMakeVisible (b);
+    }
+
+    // ---- master panel ------------------------------------------------------
+    openMix.onClick = [] { SceneStore::mixdownDir().startAsProcess(); };
+    openMix.setTooltip (U8 ("Mitschnitt-Ordner öffnen"));
+    recOut.setTooltip ("RECORD: Summe als WAV mitschneiden");
+    play.setTooltip ("ON/OFF: Master-Phase starten/stoppen (Leertaste)");
+    friction.setTooltip (U8 ("FRICTION: Bandbremse – alle Loops langsamer, beim Loslassen zurück in Sync (Taste F)"));
+    master.setTooltip ("Master");
+    linkInfo.source = [this]
+    {
+        const int s = engine.clock.getSource();
+        return s == Clock::Link ? juce::String (engine.clock.getNumLinkPeers()) + " Peers" : s == Clock::MidiIn ? juce::String ("extern") : juce::String ("intern");
+    };
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &master, &meterL, &meterR, &friction, &quant, &clockSrc, &limiter, &clockOut, &tap, &panic, &muteAll,
+             &recOut, &play, &openMix, &tempo, &linkInfo, &phaseBox })
+        addAndMakeVisible (c);
+
+    // ---- preset panel ------------------------------------------------------
+    sceneMenu.getText = [this]
+    {
+        const int i = pickedScene >= 0 ? pickedScene : engine.scenes.current;
+        if (! juce::isPositiveAndBelow (i, (int) engine.scenes.scenes.size()))
+            return juce::String (U8 ("– keine Szene –"));
+        return juce::String (i + 1) + " - " + engine.scenes.scenes[(size_t) i].name;
+    };
+    sceneMenu.fillMenu = [this] (juce::PopupMenu& m)
+    {
+        for (int i = 0; i < (int) engine.scenes.scenes.size(); ++i)
+            m.addItem (i + 1, juce::String (i + 1) + " - " + engine.scenes.scenes[(size_t) i].name, true, i == engine.scenes.current);
+    };
+    sceneMenu.onPick = [this] (int r) { pickedScene = r - 1; setTable.selectRow (pickedScene); engine.launchScene (pickedScene); };
+    sceneMenu.setTooltip (U8 ("RECALL PRESET: Szene wählen und am nächsten Quantisierungspunkt laden"));
+    sceneIndex.source = [this] { return engine.scenes.current >= 0 ? juce::String (engine.scenes.current + 1) : juce::String (U8 ("–")); };
+    store.onClick = [this] { storeScene(); };
+    store.setTooltip ("PRES. STORE: aktuellen Zustand als neue Szene speichern (Cmd+S)");
+    overwrite.onClick = [this] { if (pickedScene >= 0) engine.overwriteScene (pickedScene); };
+    overwrite.setTooltip (U8 ("Gewählte Szene überschreiben"));
+    loadAll.onClick = [this] { if (pickedScene >= 0) engine.launchScene (pickedScene); else engine.params.set ("scene.relaunch", 1.0f); };
+    loadAll.setTooltip (U8 ("LOAD ALL: gewählte Szene komplett laden (Enter)"));
+    prev.onClick = [this] { engine.params.set ("scene.prev", 1.0f); };
+    next.onClick = [this] { engine.params.set ("scene.next", 1.0f); };
+    delScene.onClick = [this]
+    {
+        if (pickedScene < 0) return;
+        const int row = pickedScene;
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, U8 ("Szene löschen"),
+                                            "\"" + engine.scenes.scenes[(size_t) row].name + U8 ("\" löschen?"), U8 ("Löschen"), "Abbrechen", this,
+                                            juce::ModalCallbackFunction::create ([this, row] (int r) { if (r == 1) { engine.deleteScene (row); pickedScene = -1; } }));
+    };
+    newSet.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Neue Setlist", SceneStore::setsDir().getChildFile ("Neue Setlist.json"), "*.json");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc) { if (fc.getResult() != juce::File()) engine.newSetlist (fc.getResult().withFileExtension ("json")); });
+    };
+    openSet.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> (U8 ("Setlist öffnen"), SceneStore::setsDir(), "*.json");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) engine.openSetlist (fc.getResult()); });
+    };
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &sceneMenu, &sceneIndex, &store, &overwrite, &loadAll, &prev, &next, &newSet, &openSet, &delScene })
+        addAndMakeVisible (c);
+
+    // ---- delay / fx panels -------------------------------------------------
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &bdlTime, &bdlFreq, &bdlFb, &bdlRet, &rdlFb, &rdlRand, &rdlRet, &rdlFreeze, &rdlNoTrip,
+             &revSize, &revDamp, &revRet, &inMon, &inA, &inB, &inC, &xy })
+        addAndMakeVisible (c);
+
+    // ---- system panel ------------------------------------------------------
+    learn.onClick = [this] { hub.setLearnMode (! hub.learnMode); };
+    learn.setTooltip ("MIDI-Learn (L): Element anklicken, dann Controller bewegen");
+    setup.onClick = [this] { openSettings(); };
+    uc33.onClick = [this] { openControllerWizard (engine); };
+    uc33.setTooltip ("M-Audio UC-33 einrichten");
+    declick.setTooltip (U8 ("Loop-Declick: 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser"));
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &learn, &setup, &uc33, &declick })
+        addAndMakeVisible (c);
+
+    // ---- engine callbacks ----------------------------------------------------
+    engine.onStatus = [this] (const juce::String& s) { log (s); };
+    engine.onContentChanged = [this] { refreshContent(); };
+    engine.midiMap.onLearned = [this] (Param* p, const juce::String& d) { log ("Gelernt: " + p->name + U8 (" ← ") + d); hub.repaintAll(); };
+    hub.onExtraTick = [this] { tick(); };
+    setWantsKeyboardFocus (true);
+    setTable.update();
+    loopTable.update();
+    log ("Looperat bereit. " + juce::String (loopIndex.files.size()) + " Loops in " + engine.loopsRoot.getFileName());
+
+    // UC-33 plugged in but nothing mapped yet -> offer the setup assistant right away
+    juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (sp == nullptr || sp->engine.midiMap.getNumMappings() > 0)
+            return;
+        for (auto& d : juce::MidiInput::getAvailableDevices())
+            if (d.name.toUpperCase().removeCharacters (" -").contains ("UC33"))
+            {
+                openControllerWizard (sp->engine);
+                return;
+            }
+    });
+}
+
+MainComponent::~MainComponent()
+{
+    engine.onStatus = nullptr;
+    engine.onContentChanged = nullptr;
+    engine.midiMap.onLearned = nullptr;
+}
+
+void MainComponent::log (const juce::String& s)
+{
+    logLines.add (juce::Time::getCurrentTime().formatted ("%H:%M:%S  ") + s);
+    while (logLines.size() > 200)
+        logLines.remove (0);
+    logTable.update();
+    logTable.scrollToEnd();
+}
+
+void MainComponent::refreshContent()
+{
+    setTable.update();
+    repaint();
+}
+
+void MainComponent::storeScene()
+{
+    auto* w = new juce::AlertWindow ("PRES. STORE", "Name der Szene (z. B. Track-Titel):", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", juce::String ((int) engine.scenes.scenes.size() + 1) + " - ");
+    w->addButton ("Speichern", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Abbrechen", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w] (int r)
+    {
+        if (r == 1)
+        {
+            auto name = w->getTextEditorContents ("name").trim();
+            engine.storeNewScene (name.isEmpty() ? "Szene" : name);
+            pickedScene = engine.scenes.current;
+            setTable.selectRow (pickedScene);
+        }
+    }), true);
+}
+
+void MainComponent::tick()
+{
+    for (auto* s : strips)
+        s->tick();
+    recIn.tick();
+    recMaster.tick();
+    drums.tick();
+    meterL.tick();
+    meterR.tick();
+    linkInfo.tick();
+    sceneMenu.tick();
+    sceneIndex.tick();
+    xy.tick();
+    phaseBox.tick();
+    learn.toggled = hub.learnMode;
+    learn.repaint();
+    if (engine.scenes.queued >= 0)
+        setTable.update();
+    static int slow = 0;
+    if (++slow % 15 == 0)
+        repaint (1216, 790, 242, 200); // system info text
+}
+
+void MainComponent::paint (juce::Graphics& g)
+{
+    g.fillAll (bg);
+
+    // channel number tiles (as in the original, right of each module)
+    for (int c = 0; c < Engine::numChannels; ++c)
+    {
+        auto b = strips[c]->getBounds();
+        auto tile = juce::Rectangle<int> (b.getRight() + 4, b.getBottom() - 20, 16, 18);
+        g.setColour (juce::Colour (0xff2b2a26));
+        g.fillRect (tile);
+        g.setColour (juce::Colours::white);
+        g.setFont (maxFont (12.0f, true));
+        g.drawText (juce::String (c + 1), tile, juce::Justification::centred);
+    }
+
+    // title
+    g.setColour (juce::Colours::white);
+    g.setFont (maxFont (11.5f, true));
+    g.drawFittedText (U8 ("KEEP IT BROWN! >>LOOPERAT<<  nach !DSCHIHAD 3.0 by APPARAT 2004"), juce::Rectangle<int> (366, 770, 372, 18),
+                juce::Justification::centredLeft, 1, 0.85f);
+
+    // bottom panels
+    const juce::Rectangle<int> panels[] = { { 12, 790, 300, 200 }, { 318, 790, 200, 200 }, { 524, 790, 202, 200 },
+                                            { 740, 790, 470, 200 }, { 1216, 790, 242, 200 } };
+    for (auto& p : panels)
+        paintModule (g, p.toFloat());
+
+    // master panel labels
+    maxLabel (g, { 82, 794, 120, 14 }, "FRICTION  (MAIN POSITION)");
+    maxLabel (g, { 82, 832, 40, 18 }, "QUANT");
+    maxLabel (g, { 82, 856, 52, 18 }, "RECORD");
+    maxLabel (g, { 82, 880, 60, 18 }, "TCP SYNC");
+    maxLabel (g, { 82, 904, 50, 18 }, "TEMPO");
+    maxLabel (g, { 82, 928, 70, 14 }, "MASTER PHASE");
+    maxLabel (g, { 168, 966, 50, 18 }, "ON/OFF");
+
+    // preset panel labels
+    maxLabel (g, { 326, 794, 120, 14 }, "RECALL PRESET");
+    maxLabel (g, { 326, 838, 120, 14 }, "PRES. STORE");
+    maxLabel (g, { 326, 882, 120, 14 }, "LOAD ALL");
+    maxLabel (g, { 326, 940, 120, 14 }, "SETLIST");
+
+    // delay panel labels
+    maxLabel (g, { 532, 794, 120, 14 }, "BAND DELAY");
+    maxLabel (g, { 532, 852, 40, 14 }, "FREQ");
+    maxLabel (g, { 594, 852, 40, 14 }, "FEED");
+    maxLabel (g, { 656, 852, 40, 14 }, "GAIN");
+    maxLabel (g, { 532, 892, 120, 14 }, "RANDOM DELAY");
+    maxLabel (g, { 532, 908, 40, 14 }, "FEED");
+    maxLabel (g, { 594, 908, 40, 14 }, "RAND");
+    maxLabel (g, { 656, 908, 40, 14 }, "GAIN");
+
+    // fx panel labels
+    maxLabel (g, { 748, 794, 120, 14 }, "HALL");
+    maxLabel (g, { 748, 810, 40, 16 }, "SIZE");
+    maxLabel (g, { 748, 832, 40, 16 }, "DAMP");
+    maxLabel (g, { 748, 854, 40, 16 }, "VOL");
+    maxLabel (g, { 748, 884, 120, 14 }, "LIVE INPUT");
+    maxLabel (g, { 748, 900, 40, 16 }, "MON");
+    maxLabel (g, { 748, 922, 40, 16 }, U8 ("→ RND"));
+    maxLabel (g, { 748, 944, 40, 16 }, U8 ("→ BND"));
+    maxLabel (g, { 748, 966, 40, 16 }, U8 ("→ HAL"));
+
+    // system panel
+    maxLabel (g, { 1224, 794, 200, 14 }, "SYSTEM");
+    g.setColour (text);
+    g.setFont (maxFont (10.0f));
+    juce::StringArray info;
+    info.add ("CPU " + juce::String ((int) (engine.deviceManager.getCpuUsage() * 100.0)) + " %");
+    if (auto* dev = engine.deviceManager.getCurrentAudioDevice())
+    {
+        info.add (dev->getName());
+        info.add (juce::String ((int) dev->getCurrentSampleRate()) + " Hz / " + juce::String (dev->getCurrentBufferSizeSamples()) + " Samples");
+    }
+    else
+        info.add (U8 ("kein Audio-Gerät – SETUP"));
+    info.add ("OSC Port " + juce::String (engine.osc.getPort()) + "   MIDI-Maps " + juce::String (engine.midiMap.getNumMappings()));
+    info.add (U8 ("Kanal wählen: Klick auf Modul / Tab"));
+    g.drawMultiLineText (info.joinIntoString ("\n"), 1224, 874, 226);
+}
+
+void MainComponent::resized()
+{
+    for (int c = 0; c < Engine::numChannels; ++c)
+    {
+        const int col = c / 4, row = c % 4;
+        strips[c]->setBounds (12 + col * 728, 8 + row * (ClassicStrip::H + 4), ClassicStrip::W, ClassicStrip::H);
+    }
+    recIn.setBounds (12, 544, ClassicStrip::W, 46);
+    setTable.setBounds (12, 596, 228, 150);
+    loopTable.setBounds (243, 596, 228, 150);
+    logTable.setBounds (474, 596, 228, 150);
+    loopFolder.setBounds (243, 748, 70, 16);
+    loopRead.setBounds (316, 748, 40, 16);
+
+    drums.setBounds (740, 544, DrumPanel::W, DrumPanel::H);
+    recMaster.setBounds (740, 724, ClassicStrip::W, 46);
+
+    for (int i = 0; i < tempoButtons.size(); ++i)
+        tempoButtons[i]->setBounds (12 + i * 50, 770, 48, 18);
+
+    // master panel (12,790)
+    master.setBounds (20, 798, 22, 184);
+    meterL.setBounds (46, 798, 12, 184);
+    meterR.setBounds (60, 798, 12, 184);
+    friction.setBounds (82, 810, 220, 16);
+    quant.setBounds (136, 832, 80, 18);
+    limiter.setBounds (222, 832, 80, 18);
+    recOut.setBounds (136, 856, 18, 18);
+    openMix.setBounds (158, 856, 58, 18);
+    clockOut.setBounds (222, 856, 80, 18);
+    clockSrc.setBounds (136, 880, 80, 18);
+    linkInfo.setBounds (222, 880, 80, 18);
+    tempo.setBounds (136, 904, 64, 18);
+    tap.setBounds (204, 904, 44, 18);
+    panic.setBounds (252, 904, 50, 18);
+    phaseBox.setBounds (82, 944, 80, 40);
+    play.setBounds (218, 966, 18, 18);
+    muteAll.setBounds (240, 966, 62, 18);
+
+    // preset panel (318,790)
+    sceneMenu.setBounds (326, 810, 140, 18);
+    sceneIndex.setBounds (470, 810, 40, 18);
+    store.setBounds (326, 854, 60, 18);
+    overwrite.setBounds (390, 854, 70, 18);
+    delScene.setBounds (464, 854, 46, 18);
+    loadAll.setBounds (326, 898, 90, 20);
+    prev.setBounds (420, 898, 44, 20);
+    next.setBounds (466, 898, 44, 20);
+    newSet.setBounds (326, 956, 60, 18);
+    openSet.setBounds (390, 956, 70, 18);
+
+    // delay panel (524,790)
+    bdlTime.setBounds (532, 810, 186, 38);
+    bdlFreq.setBounds (532, 866, 58, 18);
+    bdlFb.setBounds (594, 866, 58, 18);
+    bdlRet.setBounds (656, 866, 58, 18);
+    rdlFb.setBounds (532, 922, 58, 18);
+    rdlRand.setBounds (594, 922, 58, 18);
+    rdlRet.setBounds (656, 922, 58, 18);
+    rdlFreeze.setBounds (532, 948, 70, 18);
+    rdlNoTrip.setBounds (606, 948, 108, 18);
+
+    // fx panel (740,790)
+    revSize.setBounds (790, 810, 58, 18);
+    revDamp.setBounds (790, 832, 58, 18);
+    revRet.setBounds (790, 854, 58, 18);
+    inMon.setBounds (790, 900, 58, 18);
+    inA.setBounds (790, 922, 58, 18);
+    inB.setBounds (790, 944, 58, 18);
+    inC.setBounds (790, 966, 58, 18);
+    xy.setBounds (862, 798, 340, 184);
+
+    // system panel (1216,790)
+    learn.setBounds (1224, 810, 110, 20);
+    setup.setBounds (1338, 810, 112, 20);
+    uc33.setBounds (1224, 836, 110, 20);
+    declick.setBounds (1338, 836, 112, 20);
+}
+
+void MainComponent::openSettings()
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (new SettingsPanel (engine));
+    o.content->setSize (660, 720);
+    o.dialogTitle = "Looperat Setup";
+    o.dialogBackgroundColour = Colours::panel;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    o.launchAsync();
+}
+
+//==============================================================================
+// Keyboard:  Space = Play · 1–8 = Mute · Shift+1–8 = Solo · Q W E R T Z U I = Stutter (halten) · Tab = Kanal wählen
+//            P = PANIK · L = Learn · ↑/↓ = Szene wählen · Enter = LOAD ALL · ←/→ = vorige/nächste Szene
+//            Cmd+S = PRES. STORE · F = Friction halten · M = Alle stumm · R = Rec in gewählten Kanal
+static const juce::juce_wchar stutterKeys[8] = { 'q', 'w', 'e', 'r', 't', 'z', 'u', 'i' };
+
+bool MainComponent::keyPressed (const juce::KeyPress& k)
+{
+    auto& p = engine.params;
+    const auto c = juce::CharacterFunctions::toLowerCase (k.getTextCharacter());
+    const auto code = k.getKeyCode();
+
+    if (code == juce::KeyPress::spaceKey) { p.set ("play", p["play"].on() ? 0.0f : 1.0f); return true; }
+    if (k.getModifiers().isCommandDown() && (c == 's' || code == 'S')) { storeScene(); return true; }
+    if (code == juce::KeyPress::tabKey)
+    {
+        const int dir = k.getModifiers().isShiftDown() ? 7 : 1;
+        p.set ("sel", (float) ((engine.getSelectedChannel() + dir) % 8));
+        return true;
+    }
+    for (int i = 0; i < 8; ++i)
+    {
+        if (code == '1' + i)
+        {
+            auto id = chParam (i, k.getModifiers().isShiftDown() ? "solo" : "mute");
+            p.set (id, p[id].on() ? 0.0f : 1.0f);
+            return true;
+        }
+        if (c == stutterKeys[i] || (i == 5 && c == 'y'))
+            return true; // handled in keyStateChanged
+    }
+    if (c == 'p') { p.set ("panic", 1.0f); return true; }
+    if (c == 'l') { hub.setLearnMode (! hub.learnMode); return true; }
+    if (c == 'm') { p.set ("muteAll", 1.0f); return true; }
+    if (c == 'a') { p.set ("rec.in", 1.0f); return true; }
+    if (code == juce::KeyPress::upKey)    { setTable.selectRow (juce::jmax (0, setTable.getSelectedRow() - 1)); return true; }
+    if (code == juce::KeyPress::downKey)  { setTable.selectRow (juce::jmin ((int) engine.scenes.scenes.size() - 1, setTable.getSelectedRow() + 1)); return true; }
+    if (code == juce::KeyPress::returnKey) { loadAll.onClick(); return true; }
+    if (code == juce::KeyPress::leftKey)  { p.set ("scene.prev", 1.0f); return true; }
+    if (code == juce::KeyPress::rightKey) { p.set ("scene.next", 1.0f); return true; }
+    if (code == juce::KeyPress::escapeKey && hub.learnMode) { hub.setLearnMode (false); return true; }
+    return false;
+}
+
+bool MainComponent::keyStateChanged (bool)
+{
+    bool handled = false;
+    for (int i = 0; i < 8; ++i)
+    {
+        const bool down = juce::KeyPress::isKeyCurrentlyDown (stutterKeys[i])
+                          || juce::KeyPress::isKeyCurrentlyDown (juce::CharacterFunctions::toUpperCase (stutterKeys[i]))
+                          || (i == 5 && (juce::KeyPress::isKeyCurrentlyDown ('y') || juce::KeyPress::isKeyCurrentlyDown ('Y')));
+        if (down != stutterKeysDown[(size_t) i])
+        {
+            stutterKeysDown[(size_t) i] = down;
+            engine.params.set (chParam (i, "stut"), down ? 1.0f : 0.0f);
+            handled = true;
+        }
+    }
+    const bool f = juce::KeyPress::isKeyCurrentlyDown ('f') || juce::KeyPress::isKeyCurrentlyDown ('F');
+    if (f != fWasDown)
+    {
+        fWasDown = f;
+        engine.params.set ("friction", f ? 0.75f : 0.0f);
+        handled = true;
+    }
+    return handled;
+}
+
+} // namespace lr

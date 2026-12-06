@@ -1,0 +1,237 @@
+# LOOPERAT – Live-Looper für den Mac (Neubau nach !DSCHIHAD)
+
+Looperat ist ein eigenständiger 8-Kanal-Live-Looper für aktuelle Macs (Apple Silicon und Intel, ab macOS 12).
+Er baut das Bedienkonzept von Apparats Max/MSP-Patch **!DSCHIHAD 3.x** nach: acht phasenstarre Loop-Kanäle,
+PhaseDiv, XY-Filter, Stutter, Slice-Patterns, Random Delay, Setlist und Lemur-Steuerung.
+Max wird dafür nicht mehr gebraucht. Es gibt keine Externals und keinen 32-Bit-Ballast.
+
+---
+
+## 1. Bauen
+
+### Variante A: Skript (empfohlen)
+```bash
+cd Looperat
+chmod +x build-mac.sh
+./build-mac.sh
+```
+Das Skript prüft Xcode und CMake und lädt beim ersten Mal JUCE 8 und Ableton Link automatisch herunter.
+Am Ende liegt `dist/Looperat.app` bereit. Diese App einfach in den Programme-Ordner ziehen.
+
+Voraussetzungen:
+- **Xcode** aus dem App Store, oder nur die Command Line Tools (`xcode-select --install`)
+- **CMake**, am einfachsten mit `brew install cmake`
+
+### Variante B: Xcode-Projekt
+```bash
+cmake -S . -B build-mac -G Xcode
+open build-mac/Looperat.xcodeproj
+```
+Danach in Xcode das Scheme **Looperat** wählen und ▶ drücken.
+
+### Variante C: GitHub baut für dich
+Wenn du den Ordner als Repository auf GitHub hochlädst, baut `.github/workflows/build-macos.yml`
+bei jedem Push automatisch eine Universal-App und lässt die Tests laufen.
+Die fertige App findest du unter **Actions → Build macOS app → Artifacts → Looperat-macOS.zip**.
+
+> Beim ersten Start fragt macOS nach **Mikrofon** (für Live-Aufnahme) und **lokalem Netzwerk** (für Link und OSC).
+> Beides bitte erlauben. Falls eine selbst gebaute App blockiert wird: Rechtsklick auf die App → Öffnen.
+
+---
+
+## 2. Erste Schritte
+1. **SETUP** öffnen und dein Audio-Interface sowie die MIDI-Controller auswählen.
+2. Loops nach `~/Music/Looperat/Loops` kopieren. Erlaubt sind WAV, AIFF, FLAC, MP3 und OGG.
+   Deine alten Dschihad-AIFFs funktionieren direkt.
+3. Einen Loop aus dem Browser rechts auf einen Kanal ziehen. Alternativ: Doppelklick (landet im ersten freien Kanal)
+   oder ein Klick auf die Wellenform eines Kanals.
+4. **PLAY** drücken (oder die Leertaste).
+5. Mit **STORE!** speicherst du den aktuellen Zustand als Szene. Die Setlist ersetzt das alte Track-Menü.
+
+### Wie das Tempo eines Loops erkannt wird
+Steht eine Zahl zwischen 60 und 200 im Dateinamen (`BOSE-RMX-131`, `li_booty_144`), gilt sie als BPM des Loops.
+Aus Länge und BPM wird dann die Beat-Anzahl berechnet und auf 1, 2, 4, 8, 16 … Beats gerundet.
+Ohne Zahl im Namen wird das aktuelle Master-Tempo angenommen.
+Liegt die Erkennung daneben, korrigierst du sie mit **÷2** oder **×2** oder per Rechtsklick auf die Wellenform (Länge = 1/2/4 Takte).
+
+Die Wiedergabe ist **phasenstarr wie bei Dschihad**: Ändert sich das Tempo, wird der Loop schneller oder langsamer
+abgespielt (Repitch) und bleibt dabei immer exakt auf dem Takt.
+
+---
+
+## 3. Oberfläche (Layout wie !DSCHIHAD 3.x)
+- **Kanäle 1–4 links, 5–8 rechts.** Jeder Kanal ist ein horizontales Modul. Ein Klick darauf wählt den Kanal
+  (gelber Rahmen); Tab wechselt den Kanal per Tastatur.
+- **Kopfzeile:** ★ Laden · Loop-Menü (listet den Loop-Ordner) · ○ REC · ½ / 2× · Beats · GRID SIZ · grid · Länge in Sekunden · Positionsbalken · Pan.
+- **Wellenform:** Das gerade spielende Grid-Segment ist rot/gelb, der Rest braun/weiß.
+  Loops lassen sich direkt aus dem Finder auf die Wellenform ziehen.
+- **Linke Iconspalte:** ⤧ SYNC · ⟵ Reverse · ✋ Overdub.
+- **Fußzeile:** ✎ Rasta würfeln · ✕ leeren · □ Rasta an · PhaseDiv · Rec-Länge · lowpass-Menü · CL (Drive) · BIT (Crush) · PHASE / (Startversatz).
+- **Rechte Seite jedes Kanals:** Volume, LED-Meter, CUT / RES / RND / BND / HAL, Mute, Solo.
+- **Mitte links:** INPUT-Rec-Zeile, darunter die Tabellen SETLIST, LOOPS und LOG.
+- **Mitte rechts:** Drum-Step-Sequencer mit 4 Spuren, darunter die RESAMPLE-Zeile.
+- **Unten:**
+  - Tempo-Tasten; Shift+Klick speichert das aktuelle Tempo auf eine Taste.
+  - Master (FRICTION, QUANT, RECORD, TCP SYNC, TEMPO, MASTER PHASE).
+  - RECALL PRESET / PRES. STORE / LOAD ALL.
+  - Band Delay und Random Delay, Hall, Live-Input und das XY-Filter des gewählten Kanals.
+  - SYSTEM (MIDI LEARN, SETUP, UC-33).
+
+## 4. Funktionen
+
+| Bereich | Looperat | Entsprechung in Dschihad 3.3 |
+|---|---|---|
+| Kanäle | 8 Loop-Kanäle, jeder mit eigener Effektkette | `d_chan` ch1–ch8 |
+| Live-Aufnahme | **REC** in jeden Kanal; Start am Takt, Länge 1–16 Takte oder frei; **DUB** für Overdub | – (neu) |
+| Diskplayer | **SYNC** aus: Loop läuft frei, ohne Phasenbindung | `diskplayer` ch10 |
+| PhaseDiv | ¼ · ½ · 1 · 2 · 4 pro Kanal | `/chN_PhaseDiv.x` |
+| Startversatz | in 16teln | MAIN POSITION |
+| Reverse | pro Kanal | |
+| GRID SIZ / grid | Loop in 1–64 Segmente teilen; **grid** hält das laufende Segment (Stutter), solange gedrückt | GRID SIZ, grid |
+| Slice-Patterns | **RASTA** an/aus, **WÜRFELN** für ein neues Zufalls-Pattern (16 Slices) | „Rastas“ |
+| Filter | XY-Pad mit X = Cutoff und Y = Resonanz; Modi LP / HP / BP / DJ | `/chN_Filter.x/.y` |
+| Crush, Drive | Downsampling + Bitreduktion, Sättigung | Downsampling/Clip |
+| Random Delay | Delay im Tempo; Zeit, Feedback, Filter und Panorama werden zufällig gewählt; FREEZE, NO TRIPLETS | `random_delay` (efx1) |
+| Band Delay | Ping-Pong mit Bandpass im Feedback | `banddelay` (efx2) |
+| Hall | Send-Hall | `snow2` (efx3) |
+| Friction | Bandbremse: alle Loops werden langsamer und springen beim Loslassen zurück in den Sync | `/Friction.x` |
+| PANIK | setzt alle Effekte zurück | `/PANIK.x` |
+| Live-Input | Monitor plus Sends auf alle drei Effekte (Vocals „Kaoss-mäßig“ glitchen) | ch9 „Kaos“ |
+| Drum-Step-Sequencer | 4 Spuren × 16 Steps mit Velocity, Pegel pro Spur, Swing, eigene Crush/Filter/Drive/Sends; eingebautes Kit (BD · Clap · Rim · Hat) oder eigene Samples | Drum-Lane unter Kanal 5–8 |
+| Resampling | Summe inklusive Effekte ab dem nächsten Takt in den gewählten Kanal aufnehmen | 2. Rec-Zeile |
+| Latenzausgleich | Aufnahmen werden um Ein- und Ausgangslatenz korrigiert und sitzen damit sample-genau auf dem Raster | – (neu) |
+| Loop-Declick | 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser bei schlecht geschnittenen Loops | – (neu) |
+| Parameter-Glättung | Volume, Pan, Sends und Filter ohne Zipper-Geräusche | – (neu) |
+| Setlist / Szenen | Szenenwechsel am Takt (quantisiert), Parameter werden mitgespeichert; Live-Aufnahmen werden dabei automatisch als WAV gesichert | Preset-Menü, STORE!, RECALL |
+| Sync | intern, **Ableton Link**, externe MIDI Clock (inkl. Song Position); MIDI Clock senden | TCP SYNC, `sync~` |
+| Mitschnitt | Summe als 24-Bit-WAV nach `~/Music/Looperat/Mixdowns` | RECORD (`sfrecord~`) |
+| Master | Lookahead-Limiter, Pegelanzeigen | `clip~` |
+| Steuerung | MIDI-Learn für **jedes** Bedienelement, OSC (TouchOSC, Lemur, Open Stage Control) mit Rückmeldung | US-428, Lemur |
+
+---
+
+## 5. Tastatur
+| Taste | Funktion |
+|---|---|
+| Leertaste | Play / Stop |
+| 1–8 | Mute Kanal 1–8 |
+| Shift + 1–8 | Solo |
+| Q W E R T Z U I | grid/Stutter Kanal 1–8 (gedrückt halten; Y geht auch statt Z) |
+| Tab / Shift+Tab | nächsten / vorigen Kanal wählen |
+| A | Input-Aufnahme in den gewählten Kanal |
+| F | Friction (gedrückt halten) |
+| P | PANIK |
+| M | Alle stumm / alle an |
+| L | MIDI-Learn an/aus |
+| ↑ / ↓ | Szene auswählen |
+| Enter | LOAD ALL: ausgewählte Szene laden (am nächsten Quantisierungspunkt) |
+| ← / → | vorige / nächste Szene |
+| Cmd + S | neue Szene speichern |
+
+---
+
+## 6. MIDI-Learn
+- **LEARN** drücken. Alle lernbaren Elemente werden blau umrandet; bereits zugeordnete sind grün.
+- Ein Element anklicken, dann am Controller einen Fader, Knopf oder Pad bewegen. Fertig.
+- Alternativ: **Rechtsklick** auf ein Element → MIDI Learn oder Zuordnung entfernen.
+- So verhalten sich die verschiedenen Elemente:
+  - Fader und Knöpfe folgen dem CC-Wert.
+  - Taster schalten bei Note oder CC ≥ 64 um.
+  - **Stutter** ist nur aktiv, solange die Taste gehalten wird.
+  - Auswahlfelder schalten per Note weiter.
+- Mappings werden automatisch gespeichert. Unter SETUP kannst du sie exportieren und importieren,
+  zum Beispiel als eigene Datei pro Controller.
+
+### M-Audio UC-33 / UC-33e (Controller-Assistent)
+Ist ein UC-33 angeschlossen und noch nichts belegt, öffnet Looperat beim Start automatisch den Assistenten.
+Später findest du ihn unter **SETUP → UC-33 einrichten …**.
+Der Assistent zeigt nacheinander jedes Element im Schema orange an. Du bewegst es am Gerät, fertig.
+Welches UC-33-Preset aktiv ist, spielt keine Rolle. Wichtig ist nur, dass jedes Element eine eigene Nachricht sendet.
+Schicken zwei Elemente dasselbe, warnt der Assistent.
+
+| UC-33 | Looperat |
+|---|---|
+| Fader F1–F8 | Lautstärke Kanal 1–8 |
+| Fader F9 | Friction (Bandbremse; ganz unten = aus) |
+| Regler-Reihe 1 (C10–C17) | Filter-Cutoff Kanal 1–8 |
+| Regler-Reihe 2 (C18–C25) | Crush Kanal 1–8 |
+| Regler-Reihe 3 (C26–C33) | Random-Delay-Send Kanal 1–8 |
+| Tasten B34–B41 | Mute Kanal 1–8 |
+| Tasten B42–B47 | Play/Stop · PANIK · Szene zurück · Szene vor · RND Freeze · All Mute |
+
+Stutter liegt auf der Mac-Tastatur (Q W E R T Z U I, gedrückt halten). Das UC-33 hat zu wenige Tasten,
+um Stutter zusätzlich pro Kanal zu belegen.
+
+Der Assistent erkennt selbst, ob eine Taste beim Loslassen etwas sendet (Taster) oder ob sie rastet.
+Bei rastenden Tasten folgt der Schalter in Looperat dem Zustand der Taste.
+Die Belegung wird zusätzlich als `~/Music/Looperat/Controller-UC-33.json` gesichert.
+
+Wird das UC-33 nicht als MIDI-Eingang erkannt, kannst du es über seinen MIDI-Ausgang (5-Pol-DIN) an ein beliebiges
+MIDI-Interface anschließen. Das funktioniert immer.
+
+### Tascam US-428
+Für das US-428 gibt es keinen Treiber für Apple Silicon. Der letzte Mac-Treiber (3.4.0) unterstützt nur Mac OS X
+auf PowerPC und Intel. Auf einem aktuellen Mac wird es weder als Audio-Interface noch als Controller erkannt.
+
+---
+
+## 7. OSC (TouchOSC, Lemur, Open Stage Control)
+- Looperat empfängt standardmäßig auf **Port 8000**. Die IP-Adresse des Macs steht im SETUP.
+- Adressen: `/<parameter>` mit Werten zwischen 0 und 1. Beispiele:
+  `/ch1/vol`, `/ch1/fltX`, `/ch1/fltY`, `/ch1/stut`, `/ch1/speed`, `/ch1/rec`, `/friction`, `/panic`, `/scene/next`.
+  Das Präfix `/looperat/…` funktioniert ebenfalls.
+- **Alte Dschihad-Lemur-Templates** funktionieren weiter: `/ch1_Filter.x`, `/ch1_Filter.y`, `/ch1_PhaseDiv.x`,
+  `/Friction.x`, `/PANIK.x` werden erkannt.
+- Feedback (Motorfader, LEDs am Tablet): Im SETUP Host und Port des Tablets eintragen und „Feedback senden“ einschalten.
+- Ein Rechtsklick auf ein Element kopiert seine OSC-Adresse.
+
+---
+
+## 8. Sync
+- **Intern**: Tempo per Ziehen auf der BPM-Anzeige, Doppelklick zum Eintippen, oder TAP.
+- **Link**: Tempo und Start/Stop laufen synchron mit Ableton Live und allen Link-Apps im gleichen Netzwerk.
+- **MIDI Clock**: folgt einer externen Clock (Start, Stop, Continue, Song Position).
+- **CLK OUT**: sendet MIDI Clock an den Ausgang, der im SETUP gewählt ist (für Drummachines, Synths, Kaoss Pad).
+
+---
+
+## 9. Ordner
+```
+~/Music/Looperat/Loops        deine Loops (der Browser-Ordner lässt sich ändern)
+~/Music/Looperat/Sets         Setlists (*.json)
+~/Music/Looperat/Recordings   live aufgenommene Loops, die in Szenen gespeichert wurden
+~/Music/Looperat/Mixdowns     Mitschnitte der Summe
+~/Library/Application Support/Looperat   Einstellungen und MIDI-Mappings
+```
+
+---
+
+## 10. Projektstruktur
+```
+Source/Engine     Audio-Engine: Clock (Link/MIDI), LoopChannel, Effekte, Szenen-Swap
+Source/Control    MIDI-Learn, OSC, Setlist-Dateien
+Source/UI         Oberfläche (JUCE)
+Tests             Offline-Tests der Engine (Timing, Stutter, Aufnahme, MIDI, Szenen …)
+```
+Die Tests baust und startest du so: `cmake --build build-mac --config Release --target LooperatTests`,
+danach `build-mac/LooperatTests_artefacts/Release/LooperatTests`.
+
+---
+
+## 11. Noch nicht drin (Ideen für die nächste Runde)
+- VST/AU-Plugin-Slot im Effektweg (im Original: PLUGIN FX1)
+- Motion-Recording von Reglerbewegungen (MOTION REC) und MIDI-Ausgabe des Step-Sequencers
+- Looperat selbst als AU/VST3-Plugin für Ableton (JUCE kann das, ist im Projekt aber noch nicht aktiviert)
+- Time-Stretch ohne Tonhöhenänderung als Alternative zum Repitch
+
+---
+
+## Lizenzen
+- **JUCE 8**: AGPLv3 oder kommerzielle JUCE-Lizenz.
+- **Ableton Link**: GPLv2 oder kommerzielle Lizenz von Ableton.
+
+Für den eigenen Gebrauch spielt das keine Rolle. Wer Looperat weitergibt, muss den Quellcode unter GPL/AGPL
+offenlegen oder die kommerziellen Lizenzen erwerben.
+
+„!DSCHIHAD“ ist ein Werk von Sascha Ring (Apparat). Looperat ist ein unabhängiger Neubau
+und enthält keinen Code aus dem Original-Patch.

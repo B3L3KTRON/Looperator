@@ -1,0 +1,285 @@
+#include "Effects.h"
+#include <cmath>
+
+namespace lr
+{
+//==============================================================================
+void StereoDelayLine::prepare (double sampleRate, double maxSeconds)
+{
+    size = juce::jmax (16, (int) (sampleRate * maxSeconds) + 4);
+    bufL.assign ((size_t) size, 0.0f);
+    bufR.assign ((size_t) size, 0.0f);
+    writePos = 0;
+}
+
+void StereoDelayLine::clear()
+{
+    std::fill (bufL.begin(), bufL.end(), 0.0f);
+    std::fill (bufR.begin(), bufR.end(), 0.0f);
+}
+
+void StereoDelayLine::write (float l, float r) noexcept
+{
+    bufL[(size_t) writePos] = l;
+    bufR[(size_t) writePos] = r;
+    if (++writePos >= size)
+        writePos = 0;
+}
+
+void StereoDelayLine::read (double delay, float& l, float& r) const noexcept
+{
+    delay = juce::jlimit (1.0, (double) size - 3.0, delay);
+    double rp = (double) writePos - delay;
+    while (rp < 0.0)
+        rp += size;
+    auto i0 = (int) rp;
+    auto frac = (float) (rp - i0);
+    auto i1 = i0 + 1 >= size ? 0 : i0 + 1;
+    l = bufL[(size_t) i0] + frac * (bufL[(size_t) i1] - bufL[(size_t) i0]);
+    r = bufR[(size_t) i0] + frac * (bufR[(size_t) i1] - bufR[(size_t) i0]);
+}
+
+//==============================================================================
+void MorphFilter::prepare (double sampleRate)
+{
+    sr = sampleRate;
+    reset();
+}
+
+void MorphFilter::reset()
+{
+    ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0.0f;
+}
+
+void MorphFilter::set (Type t, float cutoffHz, float resonance) noexcept
+{
+    type = t;
+    cutoffHz = juce::jlimit (20.0f, (float) (sr * 0.45), cutoffHz);
+    g = (float) std::tan (juce::MathConstants<double>::pi * cutoffHz / sr);
+    // resonance 0..1 -> Q 0.6 .. 12
+    auto q = 0.6f + resonance * resonance * 11.4f;
+    k = 1.0f / q;
+    a1 = 1.0f / (1.0f + g * (g + k));
+    a2 = g * a1;
+    a3 = g * a2;
+}
+
+void MorphFilter::process (float& l, float& r) noexcept
+{
+    float* io[2] = { &l, &r };
+    for (int c = 0; c < 2; ++c)
+    {
+        auto v0 = *io[c];
+        auto v3 = v0 - ic2[c];
+        auto v1 = a1 * ic1[c] + a2 * v3;
+        auto v2 = ic2[c] + a2 * ic1[c] + a3 * v3;
+        ic1[c] = 2.0f * v1 - ic1[c];
+        ic2[c] = 2.0f * v2 - ic2[c];
+        switch (type)
+        {
+            case LowPass:  *io[c] = v2; break;
+            case HighPass: *io[c] = v0 - k * v1 - v2; break;
+            case BandPass: *io[c] = v1; break;
+            case Notch:    *io[c] = v0 - k * v1; break;
+        }
+    }
+}
+
+//==============================================================================
+void RandomDelay::prepare (double sampleRate)
+{
+    sr = sampleRate;
+    line.prepare (sampleRate, 4.5);
+    filter.prepare (sampleRate);
+    filter.set (MorphFilter::LowPass, 3000.0f, 0.3f);
+    reset();
+}
+
+void RandomDelay::reset()
+{
+    line.clear();
+    filter.reset();
+    nextRollBeat = 0.0;
+}
+
+void RandomDelay::reroll (double tempo, const Settings& s) noexcept
+{
+    // Note values in beats. Triplets are optional (Dschihad had a "no triplets" switch).
+    static const double straight[] = { 0.25, 0.5, 0.75, 1.0, 1.5, 2.0 };
+    static const double triplets[] = { 1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0 };
+    const int numStraight = (int) std::size (straight);
+    const int numTriplets = (int) std::size (triplets);
+    const int total = s.noTriplets ? numStraight : numStraight + numTriplets;
+    auto idx = rng.nextInt (total);
+    double beats = idx < numStraight ? straight[idx] : triplets[idx - numStraight];
+
+    targetDelay = juce::jlimit (16.0, sr * 4.0, beats * 60.0 / juce::jmax (20.0, tempo) * sr);
+    feedback = (0.25f + 0.75f * rng.nextFloat()) * s.feedbackMax;
+
+    auto ftype = (MorphFilter::Type) rng.nextInt (4);
+    auto cutoff = 200.0f * std::pow (2.0f, rng.nextFloat() * 6.0f); // 200 Hz .. 12.8 kHz
+    filter.set (ftype, cutoff, rng.nextFloat() * 0.6f);
+
+    auto pan = rng.nextFloat() * 2.0f - 1.0f; // full stereo range
+    panL = std::sqrt (0.5f * (1.0f - pan)) * 1.4142f;
+    panR = std::sqrt (0.5f * (1.0f + pan)) * 1.4142f;
+}
+
+void RandomDelay::process (const float* inL, const float* inR, float* outL, float* outR, int n,
+                           double beatStart, double beatsPerSample, double tempo, const Settings& s) noexcept
+{
+    const double grid = 1.0; // re-roll decision once per beat
+    if (beatsPerSample <= 0.0)
+        tempo = juce::jmax (20.0, tempo);
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (beatsPerSample > 0.0)
+        {
+            auto b = beatStart + beatsPerSample * i;
+            if (b >= nextRollBeat || nextRollBeat - b > 8.0)
+            {
+                nextRollBeat = (std::floor (b / grid) + 1.0) * grid;
+                if (! s.freeze && rng.nextFloat() < s.randomness)
+                    reroll (tempo, s);
+            }
+        }
+
+        // glide towards target delay time -> the typical pitch "zips"
+        currentDelay += (targetDelay - currentDelay) * 0.0015;
+
+        float dl, dr;
+        line.read (currentDelay, dl, dr);
+        auto fbL = dl, fbR = dr;
+        filter.process (fbL, fbR);
+
+        float wl, wr;
+        if (s.freeze)
+        {
+            wl = dl; wr = dr; // loop forever, no new input
+        }
+        else
+        {
+            wl = inL[i] + fbL * feedback;
+            wr = inR[i] + fbR * feedback;
+            // soft saturation in the loop keeps it musical at high feedback
+            wl = std::tanh (wl);
+            wr = std::tanh (wr);
+        }
+        line.write (wl, wr);
+
+        outL[i] += fbL * panL * s.returnLevel;
+        outR[i] += fbR * panR * s.returnLevel;
+    }
+}
+
+//==============================================================================
+void BandDelay::prepare (double sampleRate)
+{
+    sr = sampleRate;
+    line.prepare (sampleRate, 4.5);
+    filter.prepare (sampleRate);
+    reset();
+}
+
+void BandDelay::reset()
+{
+    line.clear();
+    filter.reset();
+}
+
+void BandDelay::process (const float* inL, const float* inR, float* outL, float* outR, int n,
+                         double tempo, const Settings& s) noexcept
+{
+    auto target = juce::jlimit (16.0, sr * 4.0, s.timeBeats * 60.0 / juce::jmax (20.0, tempo) * sr);
+    auto hz = 150.0f * std::pow (40.0f, s.freq);
+    filter.set (MorphFilter::BandPass, hz, 0.45f);
+
+    for (int i = 0; i < n; ++i)
+    {
+        currentDelay += (target - currentDelay) * 0.001;
+        float dl, dr;
+        line.read (currentDelay, dl, dr);
+        auto fl = dl, fr = dr;
+        filter.process (fl, fr);
+        // ping-pong: cross feedback
+        auto mono = 0.5f * (inL[i] + inR[i]);
+        line.write (std::tanh (mono + fr * s.feedback * 1.6f), std::tanh (fl * s.feedback * 1.6f));
+        outL[i] += fl * s.returnLevel * 1.5f;
+        outR[i] += fr * s.returnLevel * 1.5f;
+    }
+}
+
+//==============================================================================
+void ReverbFx::prepare (double sampleRate)
+{
+    reverb.setSampleRate (sampleRate);
+    reverb.reset();
+}
+
+void ReverbFx::process (const float* inL, const float* inR, float* outL, float* outR, int n,
+                        float size, float damping, float returnLevel, juce::AudioBuffer<float>& scratch) noexcept
+{
+    juce::Reverb::Parameters p;
+    p.roomSize = size;
+    p.damping = damping;
+    p.wetLevel = 1.0f;
+    p.dryLevel = 0.0f;
+    p.width = 1.0f;
+    reverb.setParameters (p);
+
+    auto* l = scratch.getWritePointer (0);
+    auto* r = scratch.getWritePointer (1);
+    juce::FloatVectorOperations::copy (l, inL, n);
+    juce::FloatVectorOperations::copy (r, inR, n);
+    reverb.processStereo (l, r, n);
+    juce::FloatVectorOperations::addWithMultiply (outL, l, returnLevel, n);
+    juce::FloatVectorOperations::addWithMultiply (outR, r, returnLevel, n);
+}
+
+//==============================================================================
+void MasterLimiter::prepare (double sampleRate)
+{
+    sr = sampleRate;
+    lookLen = juce::jmax (8, (int) (sampleRate * 0.0015)); // 1.5 ms look-ahead
+    lookL.assign ((size_t) lookLen, 0.0f);
+    lookR.assign ((size_t) lookLen, 0.0f);
+    lookPos = 0;
+    attackCoef = (float) std::exp (-1.0 / (0.0008 * sampleRate));
+    releaseCoef = (float) std::exp (-1.0 / (0.12 * sampleRate));
+    env = 1.0f;
+}
+
+void MasterLimiter::process (float* l, float* r, int n, bool enabled) noexcept
+{
+    constexpr float ceiling = 0.966f; // about -0.3 dBFS
+    float minGain = 1.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        auto inL = l[i], inR = r[i];
+        // delayed signal
+        auto dl = lookL[(size_t) lookPos], dr = lookR[(size_t) lookPos];
+        lookL[(size_t) lookPos] = inL;
+        lookR[(size_t) lookPos] = inR;
+        if (++lookPos >= lookLen)
+            lookPos = 0;
+
+        if (! enabled)
+        {
+            l[i] = juce::jlimit (-1.0f, 1.0f, inL);
+            r[i] = juce::jlimit (-1.0f, 1.0f, inR);
+            continue;
+        }
+
+        auto peak = juce::jmax (std::abs (inL), std::abs (inR));
+        auto target = peak > ceiling ? ceiling / peak : 1.0f;
+        env = target < env ? target + (env - target) * attackCoef
+                           : target + (env - target) * releaseCoef;
+        minGain = juce::jmin (minGain, env);
+        l[i] = juce::jlimit (-1.0f, 1.0f, dl * env);
+        r[i] = juce::jlimit (-1.0f, 1.0f, dr * env);
+    }
+    grDb = juce::Decibels::gainToDecibels (minGain);
+}
+
+} // namespace lr
