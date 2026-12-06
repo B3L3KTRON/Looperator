@@ -110,7 +110,7 @@ void ParamRegistry::set (Param& p, float v)
                 && juce::MessageManager::getInstance()->isThisTheMessageThread())
                 onAction (id);
             else
-                juce::MessageManager::callAsync ([this, id] { if (onAction) onAction (id); });
+                juce::MessageManager::callAsync ([this, id, guard = alive] { if (*guard && onAction) onAction (id); });
         }
         return;
     }

@@ -3,6 +3,7 @@
 #include <juce_events/juce_events.h>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -48,6 +49,8 @@ struct Param
 class ParamRegistry
 {
 public:
+    ParamRegistry() = default;
+    ~ParamRegistry() { *alive = false; }
     Param& addContinuous (const juce::String& id, const juce::String& name, float min, float max, float def);
     Param& addChoice (const juce::String& id, const juce::String& name, const juce::StringArray& choices, int def);
     Param& addToggle (const juce::String& id, const juce::String& name, bool def = false);
@@ -76,6 +79,7 @@ private:
     Param& add (std::unique_ptr<Param> p);
     std::vector<std::unique_ptr<Param>> params;
     std::unordered_map<std::string, Param*> byId;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
 };
 
 } // namespace lr
