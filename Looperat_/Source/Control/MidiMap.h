@@ -10,6 +10,7 @@ class MidiMap
 {
 public:
     explicit MidiMap (ParamRegistry& r) : reg (r) {}
+    ~MidiMap() { *alive = false; }
 
     /** MIDI thread. Returns true if the message was consumed (learn or mapping). */
     bool handle (const juce::MidiMessage& m);
@@ -60,6 +61,7 @@ private:
     std::vector<Mapping> mappings;
     juce::CriticalSection lock;
     std::atomic<Param*> learnTarget { nullptr };
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     std::atomic<int> obsChannel { -1 }, obsType { -1 }, obsNumber { -1 };
     std::atomic<bool> obsHigh { false }, obsLow { false }, obsNote { false };
 };
