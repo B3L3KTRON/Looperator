@@ -652,4 +652,89 @@ void ChoiceGrid::refresh()
     }
 }
 
+//==============================================================================
+EqKill::EqKill (BindingHub& h, Param& g, Param& k, const juce::String& l) : Bound (h, g), kill (k), label (l)
+{
+    setTooltip (label + U8 (": ziehen = Pegel (links KILL … Mitte 0 dB … rechts +6 dB), Klick = KILL an/aus, Doppelklick = 0 dB"));
+}
+
+void EqKill::refresh()
+{
+    if (param.get() != shownGain || kill.on() != shownKill)
+    {
+        shownGain = param.get();
+        shownKill = kill.on();
+        repaint();
+    }
+}
+
+void EqKill::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const bool killed = kill.on();
+    g.setColour (killed ? ledRed : box);
+    g.fillRect (r);
+    if (! killed)
+    {
+        // bar from the centre: left = cut (to KILL), right = boost
+        const float v = param.get();
+        auto inner = r.reduced (2.0f);
+        const float cx = inner.getCentreX(), x = inner.getX() + v * inner.getWidth();
+        g.setColour (v < 0.5f ? hot.withAlpha (0.55f) : moduleSel.withAlpha (0.8f));
+        g.fillRect (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (cx, x), inner.getBottom() - 4.0f, juce::jmax (cx, x), inner.getBottom()));
+        g.setColour (boxEdge.withAlpha (0.5f));
+        g.drawVerticalLine ((int) cx, inner.getBottom() - 5.0f, inner.getBottom());
+    }
+    g.setColour (killed ? juce::Colours::white : text);
+    g.setFont (maxFont (9.0f, true));
+    g.drawText (killed ? "KILL " + label : label, r.withTrimmedBottom (3.0f), juce::Justification::centred);
+    g.setColour (boxEdge);
+    g.drawRect (r, 1.0f);
+    paintLearnOutline (g, r);
+}
+
+void EqKill::mouseDown (const juce::MouseEvent& e)
+{
+    dragged = false;
+    learnClick = false;
+    if (e.mods.isPopupMenu())
+        return hub.showParamMenu (e.mods.isShiftDown() ? kill : param, this);
+    if (hub.learnMode)
+    {
+        learnClick = hub.handleLearnClick (e.mods.isShiftDown() ? kill : param);
+        return;
+    }
+    startValue = param.get();
+}
+
+void EqKill::mouseDrag (const juce::MouseEvent& e)
+{
+    if (hub.learnMode || e.mods.isPopupMenu() || learnClick)
+        return;
+    const float d = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
+    if (! dragged && std::abs (d) < 3.0f)
+        return;
+    dragged = true;
+    float v = juce::jlimit (0.0f, 1.0f, startValue + d / (e.mods.isShiftDown() ? 600.0f : 120.0f));
+    if (std::abs (v - 0.5f) < 0.02f)
+        v = 0.5f; // detent
+    hub.engine.params.set (param, v);
+}
+
+void EqKill::mouseUp (const juce::MouseEvent& e)
+{
+    if (dragged || hub.learnMode || learnClick || e.mods.isPopupMenu() || e.getNumberOfClicks() > 1)
+        return;
+    hub.engine.params.set (kill, kill.on() ? 0.0f : 1.0f);
+}
+
+void EqKill::mouseDoubleClick (const juce::MouseEvent&)
+{
+    if (hub.learnMode)
+        return;
+    hub.engine.params.set (param, 0.5f);
+    hub.engine.params.set (kill, 0.0f);
+}
+
 } // namespace lr
+

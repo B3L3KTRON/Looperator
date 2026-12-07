@@ -44,6 +44,15 @@ public:
     // ---- channel operations (message thread) ---------------------------------
     void loadFile (int ch, const juce::File& f, double beatsOverride = 0.0);
     void resetPad();
+    // ---- live safety ----------------------------------------------------------------
+    bool autosave();              // current state -> autosave.json (message thread)
+    bool restoreAutosave();       // load the autosaved state
+    bool markRunning();           // true = the previous session crashed
+    void markCleanExit();
+    static juce::File autosaveFile();
+    static juce::File runningFlagFile();
+    std::atomic<int> overloadCount { 0 }; // audio blocks that (nearly) missed their deadline
+    bool blockedByLock();         // LOCK on: refuses destructive actions (load / clear / delete)
     void randomiseDrums(); // drum dice: new groove on every press // PAD CLR: drawn trail, X/Y and echoes back to zero
     bool saveSetlistAs (const juce::File& f); // "write mastercomp"
     void randomisePattern (int ch);
@@ -69,6 +78,7 @@ public:
     void storeNewScene (const juce::String& name);
     void overwriteScene (int index);
     void launchScene (int index);
+    void launchSceneData (const Scene& sc, int index);
     void deleteScene (int index);
     void moveScene (int index, int delta);
     void newSetlist (const juce::File& f);
@@ -101,6 +111,7 @@ public:
     std::atomic<float> limiterGr { 0.0f };
     std::atomic<float> padActivity { 0.0f };
     BusCompressor compressor; // master bus compressor (UI reads GR / history)
+    MasterLimiter limiter;    // master limiter (UI reads GR / true peak / loudness)
     std::atomic<bool> sceneSwapPending { false };
 
     // ---- AudioIODeviceCallback ----------------------------------------------------
@@ -142,7 +153,6 @@ private:
     RandomDelay randomDelay;
     BandDelay bandDelay;
     ReverbFx reverb;
-    MasterLimiter limiter;
 
     juce::AudioBuffer<float> mixBus, sendA, sendB, sendC, scratch, inputBuf;
     juce::MidiBuffer clockOutBuffer;
@@ -195,6 +205,7 @@ private:
     Param* g_declick = nullptr;
     Param *g_pad_time = nullptr, *g_pad_x = nullptr, *g_pad_y = nullptr, *g_pad_pan = nullptr,
           *g_pad_vol = nullptr, *g_pad_touch = nullptr, *g_pad_hold = nullptr;
+    Param *g_lim_gain = nullptr, *g_lim_ceil = nullptr, *g_lim_rel = nullptr, *g_lim_look = nullptr, *g_lim_link = nullptr;
     Param *g_comp_on = nullptr, *g_comp_thr = nullptr, *g_comp_ratio = nullptr, *g_comp_att = nullptr, *g_comp_rel = nullptr,
           *g_comp_knee = nullptr, *g_comp_makeup = nullptr, *g_comp_mix = nullptr, *g_comp_hpf = nullptr;
     Param *g_bdl_fb = nullptr, *g_bdl_freq = nullptr, *g_bdl_ret = nullptr, *g_bdl_time = nullptr, *g_clockOut = nullptr, *g_friction = nullptr, *g_in_mon = nullptr, *g_in_sendA = nullptr, *g_in_sendB = nullptr, *g_in_sendC = nullptr, *g_limiter = nullptr, *g_master = nullptr, *g_play = nullptr, *g_quant = nullptr, *g_rdl_fb = nullptr, *g_rdl_freeze = nullptr, *g_rdl_noTrip = nullptr, *g_rdl_rand = nullptr, *g_rdl_ret = nullptr, *g_rev_damp = nullptr, *g_rev_ret = nullptr, *g_rev_size = nullptr, *g_tempo = nullptr;

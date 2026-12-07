@@ -14,7 +14,8 @@ struct ChannelParams
     Param *vol {}, *pan {}, *mute {}, *solo {}, *speed {}, *offset {}, *rev {}, *stut {}, *stutLen {},
           *pat {}, *patAmt {}, *crush {}, *drive {}, *fltX {}, *fltY {}, *fltMode {},
           *sendA {}, *sendB {}, *sendC {}, *sync {}, *dub {}, *recLen {}, *patSpeed {},
-          *selA {}, *selB {}, *rnd {}, *phDiv {};
+          *selA {}, *selB {}, *rnd {}, *phDiv {},
+          *eqLo {}, *eqMid {}, *eqHi {}, *killLo {}, *killMid {}, *killHi {}, *keyLock {};
     Param* steps[32] {}; // slice pattern: which of 32 slices plays on each step
 };
 
@@ -100,6 +101,7 @@ private:
 
     double sr = 48000.0;
     MorphFilter filter;
+    KillEq eq;
     float smoothedGain = 0.0f, smoothedX = 1.0f, smoothedY = 0.0f;
     float sPanL = 1.0f, sPanR = 1.0f, sSendA = 0.0f, sSendB = 0.0f, sSendC = 0.0f;
     int filterCounter = 0;
@@ -116,6 +118,15 @@ private:
     long long rndLastSeg = LLONG_MIN;
     int rndPart = 0;
     juce::uint32 rngState = 0x9E3779B9u;
+
+    // key-lock (tempo without pitch): WSOLA-style granular stretch
+    struct Grain { double pos = 0.0; int age = 0; bool on = false; float tail = 1.0f; };
+    std::array<Grain, 4> grains {};       // 2 overlapping + up to 2 fading tails after a jump
+    int grainLen = 1920, grainTimer = 0;
+    std::vector<float> grainWindow;      // precomputed Hann window (no cos() per sample)
+    float klMix = 0.0f;
+    bool klRunning = false;
+    int nextGrain (double target, const LoopData& d) noexcept;
 
     // free-running (unsynced) mode
     double freeFrame = 0.0;

@@ -1,4 +1,7 @@
 #include "SceneStore.h"
+#include "../Engine/LoopData.h"
+#include "../Engine/Params.h"
+#include <algorithm>
 
 namespace lr
 {
@@ -109,4 +112,136 @@ void SceneStore::createFolders()
         d.createDirectory();
 }
 
+//==============================================================================
+bool DschihadImport::isAudioName (const juce::String& t)
+{
+    const auto ext = t.fromLastOccurrenceOf (".", false, false).toLowerCase();
+    return t.containsChar ('.') && (ext == "aif" || ext == "aiff" || ext == "wav" || ext == "mp3" || ext == "sd2" || ext == "caf");
+}
+
+std::vector<DschihadImport::Entry> DschihadImport::parseColl (const juce::String& text)
+{
+    // Max coll text: entries end with ';', key and data separated by ','; symbols may be quoted
+    // or contain backslash-escaped spaces.
+    std::vector<Entry> out;
+    juce::String cur;
+    bool inQuote = false;
+    auto flush = [&out] (const juce::String& raw)
+    {
+        auto e = raw.trim();
+        if (e.isEmpty() || ! e.containsChar (','))
+            return;
+        Entry en;
+        en.index = e.upToFirstOccurrenceOf (",", false, false).trim().getIntValue();
+        const auto data = e.fromFirstOccurrenceOf (",", false, false);
+        // tokenise
+        juce::StringArray tok;
+        juce::String t;
+        bool q = false, esc = false;
+        for (auto c : data)
+        {
+            if (esc) { t << juce::String::charToString (c); esc = false; continue; }
+            if (c == '\\') { esc = true; continue; }
+            if (c == '"') { q = ! q; continue; }
+            if (! q && (c == ' ' || c == '\t' || c == '\n' || c == '\r'))
+            {
+                if (t.isNotEmpty()) tok.add (t);
+                t.clear();
+                continue;
+            }
+            t << juce::String::charToString (c);
+        }
+        if (t.isNotEmpty()) tok.add (t);
+        for (auto& x : tok)
+        {
+            const bool numeric = x.containsOnly ("-0123456789.,");
+            if (isAudioName (x))
+                en.audio.add (x);
+            else if (! numeric && en.name.isEmpty())
+                en.name = x;
+            else if (numeric && en.tempo == 0.0 && en.name.isNotEmpty())
+            {
+                const double v = x.replaceCharacter (',', '.').getDoubleValue();
+                if (v >= 40.0 && v <= 300.0)
+                    en.tempo = v;
+            }
+        }
+        if (en.name.isNotEmpty() || ! en.audio.isEmpty())
+            out.push_back (en);
+    };
+    for (auto c : text)
+    {
+        if (c == '"') inQuote = ! inQuote;
+        if (c == ';' && ! inQuote) { flush (cur); cur.clear(); continue; }
+        cur << juce::String::charToString (c);
+    }
+    flush (cur);
+    return out;
+}
+
+std::vector<Scene> DschihadImport::toScenes (const juce::File& setFile, juce::String& report)
+{
+    std::vector<Scene> scenes;
+    const auto entries = parseColl (setFile.loadFileAsString());
+    if (setFile.getSize() == 0)
+    {
+        report = U8 ("Die Datei ist leer (0 Byte) – beim Kopieren vom alten Mac ging der Inhalt verloren. "
+                     "Bitte die Datei auf dem alten Mac zuerst als ZIP komprimieren.");
+        return scenes;
+    }
+    auto scenesFromAudio = [] (const juce::String& name, double tempo, const juce::StringArray& audio)
+    {
+        Scene sc;
+        sc.name = name;
+        sc.tempo = tempo;
+        for (int k = 0; k < juce::jmin (8, audio.size()); ++k)
+            sc.slots[(size_t) k].file = audio[k];        // file names: resolved on load (loop folder search)
+        for (int k = 8; k < juce::jmin (12, audio.size()); ++k)
+            sc.drums[(size_t) (k - 8)] = audio[k];
+        if (sc.tempo <= 0.0)
+            sc.tempo = LoopData::detectBpmFromName (name);
+        return sc;
+    };
+
+    int full = 0, byName = 0, missing = 0;
+    // one file = one composition (all audio names of all entries in order)
+    juce::StringArray allAudio;
+    for (auto& e : entries) allAudio.addArray (e.audio);
+    const bool singleComposition = ! allAudio.isEmpty() && std::all_of (entries.begin(), entries.end(), [] (const Entry& e) { return e.name.isEmpty(); });
+    if (singleComposition)
+    {
+        scenes.push_back (scenesFromAudio (setFile.getFileNameWithoutExtension(), 0.0, allAudio));
+        report = "1 Komposition importiert";
+        return scenes;
+    }
+
+    for (auto& e : entries)
+    {
+        if (! e.audio.isEmpty())
+        {
+            scenes.push_back (scenesFromAudio (e.name.isNotEmpty() ? e.name : juce::String (e.index), e.tempo, e.audio));
+            ++full;
+            continue;
+        }
+        if (e.name.isEmpty() || e.name == "0")
+            continue;
+        // set list entry: look for a composition file with this name next to the set file
+        juce::File comp;
+        for (const auto& it : juce::RangedDirectoryIterator (setFile.getParentDirectory(), true, "*", juce::File::findFiles))
+            if (it.getFile().getFileNameWithoutExtension().equalsIgnoreCase (e.name)) { comp = it.getFile(); break; }
+        juce::StringArray audio;
+        if (comp.existsAsFile())
+            for (auto& ce : parseColl (comp.loadFileAsString()))
+                audio.addArray (ce.audio);
+        scenes.push_back (scenesFromAudio (e.name, e.tempo, audio));
+        if (audio.isEmpty()) ++missing; else ++byName;
+    }
+    report = juce::String ((int) scenes.size()) + " Kompositionen importiert";
+    if (missing > 0)
+        report << U8 (" – bei ") << missing << U8 (" fehlen die Loop-Angaben (nur Name/Tempo)");
+    juce::ignoreUnused (full, byName);
+    return scenes;
+}
+
 } // namespace lr
+

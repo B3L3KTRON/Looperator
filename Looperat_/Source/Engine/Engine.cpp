@@ -43,6 +43,8 @@ Engine::Engine()
     g_in_sendB = &params["in.sendB"];
     g_in_sendC = &params["in.sendC"];
     g_limiter = &params["limiter"];
+    g_lim_gain = &params["lim.gain"]; g_lim_ceil = &params["lim.ceil"]; g_lim_rel = &params["lim.rel"];
+    g_lim_look = &params["lim.look"]; g_lim_link = &params["lim.link"];
     g_comp_on = &params["comp.on"]; g_comp_thr = &params["comp.thr"]; g_comp_ratio = &params["comp.ratio"];
     g_comp_att = &params["comp.att"]; g_comp_rel = &params["comp.rel"]; g_comp_knee = &params["comp.knee"];
     g_comp_makeup = &params["comp.makeup"]; g_comp_mix = &params["comp.mix"]; g_comp_hpf = &params["comp.hpf"];
@@ -118,6 +120,19 @@ void Engine::defineParams()
                 cp.steps[st] = &params.addChoice (chId (c, "s") + juce::String (st + 1),
                                                   "Kanal " + n + " Pattern-Schritt " + juce::String (st + 1), sliceNames, st);
         }
+        cp.eqLo    = &params.addContinuous (chId (c, "eqLo"), "EQ Bass " + n, 0.0f, 1.0f, 0.5f);
+        cp.eqMid   = &params.addContinuous (chId (c, "eqMid"), "EQ Mitte " + n, 0.0f, 1.0f, 0.5f);
+        cp.eqHi    = &params.addContinuous (chId (c, "eqHi"), U8 ("EQ Höhen ") + n, 0.0f, 1.0f, 0.5f);
+        cp.killLo  = &params.addToggle (chId (c, "killLo"), "Kill Bass " + n);
+        cp.killMid = &params.addToggle (chId (c, "killMid"), "Kill Mitte " + n);
+        cp.killHi  = &params.addToggle (chId (c, "killHi"), U8 ("Kill Höhen ") + n);
+        for (auto* q : { cp.eqLo, cp.eqMid, cp.eqHi })
+            q->toText = [] (float v)
+            {
+                const float g = KillEq::knobToGain (v, false);
+                return g <= 1.0e-4f ? juce::String ("KILL") : (g == 1.0f ? juce::String ("0 dB") : juce::String (juce::Decibels::gainToDecibels (g), 1) + " dB");
+            };
+        cp.keyLock = &params.addToggle (chId (c, "keyLock"), U8 ("Key-Lock (Tempo ohne Tonhöhe) ") + n);
         cp.crush   = &params.addContinuous (chId (c, "crush"), "Crush " + n, 0.0f, 1.0f, 0.0f);
         cp.drive   = &params.addContinuous (chId (c, "drive"), "Drive " + n, 0.0f, 1.0f, 0.0f);
         cp.fltX    = &params.addContinuous (chId (c, "fltX"), "Filter X " + n, 0.0f, 1.0f, 1.0f);
@@ -188,6 +203,11 @@ void Engine::defineParams()
     params.addAction ("panic", "PANIK").oscAliases.add ("/PANIK.x");
     params.addContinuous ("master", "Master", 0.0f, 1.0f, 0.8f).storedInScene = false;
     params.addToggle ("limiter", "Limiter", true).storedInScene = false;
+    params.addContinuous ("lim.gain", "LIMIT Gain", 0.0f, 18.0f, 0.0f).storedInScene = false;
+    params.addContinuous ("lim.ceil", "LIMIT Ceiling", -6.0f, 0.0f, -0.5f).storedInScene = false;
+    params.addChoice ("lim.rel", "LIMIT Release", { "10 ms", "30 ms", "100 ms", "300 ms", "1 s", "AUTO" }, 5).storedInScene = false;
+    params.addChoice ("lim.look", "LIMIT Lookahead", { "0.5 ms", "1.5 ms", "5 ms" }, 1).storedInScene = false;
+    params.addContinuous ("lim.link", "LIMIT Stereo-Link", 0.0f, 1.0f, 1.0f).storedInScene = false;
     // master bus compressor (live)
     params.addToggle ("comp.on", "COMP an").storedInScene = false;
     params.addContinuous ("comp.thr", "COMP Threshold", -40.0f, 0.0f, -10.0f).storedInScene = false;
@@ -219,6 +239,7 @@ void Engine::defineParams()
     params.addToggle ("pad.hold", "PAD Hold").storedInScene = false;
     params.addAction ("pad.reset", U8 ("PAD zurücksetzen"));
     params.addAction ("drum.dice", U8 ("Drum-Pattern würfeln"));
+    params.addToggle ("lock", U8 ("LOCK (Schutz gegen Fehlklicks)")).storedInScene = false;
 
     params.addContinuous ("rdl.fb", "RND Feedback", 0.0f, 0.95f, 0.55f);
     params.addContinuous ("rdl.rand", "RND Zufall", 0.0f, 1.0f, 0.6f);
@@ -276,7 +297,11 @@ void Engine::audioDeviceStopped()
 void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
                                                int numSamples, const juce::AudioIODeviceCallbackContext&)
 {
+    const auto t0 = juce::Time::getHighResolutionTicks();
     processBlock (in, numIn, out, numOut, numSamples);
+    const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+    if (sampleRate > 0.0 && used > 0.85 * numSamples / sampleRate)
+        overloadCount.fetch_add (1, std::memory_order_relaxed); // the block nearly missed its deadline
 }
 
 void Engine::processBlock (const float* const* in, int numIn, float* const* out, int numOut, int numSamples)
@@ -402,7 +427,7 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
         ctx.masterR = prevMaster.getReadPointer (1);
     }
     ctx.loopDeclick = g_declick->on();
-    ctx.masterLatency = n; // master copy always lags exactly one block
+    ctx.masterLatency = n + limiter.getLatency(); // master copy lags one block + the limiter look-ahead
 
     LoopChannel::Outputs bus { mixBus.getWritePointer (0), mixBus.getWritePointer (1),
                                sendA.getWritePointer (0), sendA.getWritePointer (1),
@@ -484,7 +509,16 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     }
     const float mg = (*g_master).get();
     mixBus.applyGain (0, n, mg * mg * 1.25f);
-    limiter.process (mixBus.getWritePointer (0), mixBus.getWritePointer (1), n, (*g_limiter).on());
+    {
+        MasterLimiter::Settings ls;
+        ls.enabled = g_limiter->on();
+        ls.gainDb = g_lim_gain->get();
+        ls.ceilingDb = g_lim_ceil->get();
+        ls.releaseMs = MasterLimiter::releasesMs[juce::jlimit (0, 5, g_lim_rel->getIndex())];
+        ls.lookMs = MasterLimiter::lookaheadsMs[juce::jlimit (0, 2, g_lim_look->getIndex())];
+        ls.link = g_lim_link->get();
+        limiter.process (mixBus.getWritePointer (0), mixBus.getWritePointer (1), n, ls);
+    }
     limiterGr.store (limiter.getGainReductionDb());
     prevMaster.copyFrom (0, 0, mixBus, 0, 0, n);
     prevMaster.copyFrom (1, 0, mixBus, 1, 0, n);
@@ -586,6 +620,9 @@ void Engine::collectGarbage()
 //==============================================================================
 void Engine::loadFile (int ch, const juce::File& f, double beatsOverride)
 {
+    if (blockedByLock())
+        return;
+
     if (! juce::isPositiveAndBelow (ch, numChannels))
         return;
     loadingCount[(size_t) ch].fetch_add (1);
@@ -672,6 +709,9 @@ void Engine::armOrStopRecording (int ch, bool fromMaster)
 
 void Engine::clearChannel (int ch)
 {
+    if (blockedByLock())
+        return;
+
     auto& c = *channels[(size_t) ch];
     c.active.store (nullptr);
     resetPattern (ch);
@@ -755,6 +795,9 @@ void Engine::storeNewScene (const juce::String& name)
 
 void Engine::overwriteScene (int index)
 {
+    if (blockedByLock())
+        return;
+
     if (! juce::isPositiveAndBelow (index, (int) scenes.scenes.size()))
         return;
     auto name = scenes.scenes[(size_t) index].name;
@@ -767,6 +810,9 @@ void Engine::overwriteScene (int index)
 
 void Engine::deleteScene (int index)
 {
+    if (blockedByLock())
+        return;
+
     if (! juce::isPositiveAndBelow (index, (int) scenes.scenes.size()))
         return;
     scenes.scenes.erase (scenes.scenes.begin() + index);
@@ -793,6 +839,9 @@ void Engine::moveScene (int index, int delta)
 
 void Engine::newSetlist (const juce::File& f)
 {
+    if (blockedByLock())
+        return;
+
     scenes.scenes.clear();
     scenes.current = scenes.queued = -1;
     scenes.saveAs (f);
@@ -849,6 +898,24 @@ bool Engine::saveSetlistAs (const juce::File& f)
 
 bool Engine::openSetlist (const juce::File& f)
 {
+    if (blockedByLock())
+        return false;
+    if (! f.hasFileExtension ("json"))
+    {
+        // old !DSCHIHAD set / composition file -> new setlist next to the others
+        juce::String report;
+        auto imported = DschihadImport::toScenes (f, report);
+        status ("Import " + f.getFileName() + ": " + report);
+        if (imported.empty())
+            return false;
+        scenes.scenes = std::move (imported);
+        scenes.current = scenes.queued = -1;
+        scenes.saveAs (SceneStore::setsDir().getChildFile ("Dschihad " + f.getFileNameWithoutExtension() + ".json"));
+        if (onContentChanged)
+            onContentChanged();
+        return true;
+    }
+
     const bool ok = scenes.load (f);
     status (ok ? "Setlist geladen: " + f.getFileNameWithoutExtension() : "Setlist nicht lesbar: " + f.getFileName());
     if (onContentChanged)
@@ -860,8 +927,12 @@ void Engine::launchScene (int index)
 {
     if (! juce::isPositiveAndBelow (index, (int) scenes.scenes.size()))
         return;
+    launchSceneData (scenes.scenes[(size_t) index], index);
+}
 
-    const auto& sc = scenes.scenes[(size_t) index];
+void Engine::launchSceneData (const Scene& sceneIn, int index)
+{
+    const Scene sc = sceneIn; // copy: the setlist may change while loads are running
     const int gen = ++sceneLoadGeneration;
 
     {
@@ -891,7 +962,7 @@ void Engine::launchScene (int index)
     }
 
     pendingSceneIndex = index;
-    scenes.queued = index;
+    scenes.queued = index; // -1 for a restored autosave (not part of the setlist)
     sceneSwapPending.store (true);
     sceneLoadsOutstanding = 0;
 
@@ -973,6 +1044,66 @@ void Engine::panic()
     params.set ("rdl.freeze", 0.0f);
     fxResetRequested.store (true);
     status (U8 ("PANIK: Effekte zurückgesetzt"));
+}
+
+bool Engine::blockedByLock()
+{
+    if (! params["lock"].on())
+        return false;
+    status (U8 ("GESPERRT – erst LOCK lösen (Schutz gegen Fehlklicks)"));
+    return true;
+}
+
+juce::File Engine::autosaveFile()  { return SceneStore::settingsDir().getChildFile ("autosave.json"); }
+juce::File Engine::runningFlagFile() { return SceneStore::settingsDir().getChildFile ("running.flag"); }
+
+bool Engine::autosave()
+{
+    bool any = false;
+    for (int c = 0; c < numChannels; ++c)
+        any = any || getLoop (c) != nullptr;
+    if (! any)
+        return false;
+    auto sc = captureScene ("Autosave " + juce::Time::getCurrentTime().formatted ("%H:%M:%S"));
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("scene", sc.toVar());
+    o->setProperty ("setlist", scenes.file.getFullPathName());
+    o->setProperty ("sceneIndex", scenes.current);
+    o->setProperty ("time", juce::Time::getCurrentTime().toMilliseconds());
+    SceneStore::settingsDir().createDirectory();
+    auto tmp = autosaveFile().getSiblingFile ("autosave.tmp");
+    if (! tmp.replaceWithText (juce::JSON::toString (juce::var (o))))
+        return false;
+    return tmp.moveFileTo (autosaveFile()); // atomic: never a half-written autosave
+}
+
+bool Engine::restoreAutosave()
+{
+    const auto v = juce::JSON::parse (autosaveFile());
+    if (! v.isObject())
+        return false;
+    const auto setlist = juce::File (v["setlist"].toString());
+    if (setlist.existsAsFile() && setlist != scenes.file)
+        scenes.load (setlist);
+    launchSceneData (Scene::fromVar (v["scene"]), -1);
+    status (U8 ("Letzter Stand wiederhergestellt"));
+    if (onContentChanged)
+        onContentChanged();
+    return true;
+}
+
+bool Engine::markRunning()
+{
+    // returns true if the previous session did not end cleanly (flag still there)
+    SceneStore::settingsDir().createDirectory();
+    const bool crashed = runningFlagFile().existsAsFile();
+    runningFlagFile().replaceWithText (juce::Time::getCurrentTime().toISO8601 (true));
+    return crashed;
+}
+
+void Engine::markCleanExit()
+{
+    runningFlagFile().deleteFile();
 }
 
 void Engine::randomiseDrums()
@@ -1270,7 +1401,8 @@ void Engine::initialiseDevices()
     if (! settings["master"].isVoid()) params.set ("master", (float) settings["master"]);
     if (auto* comp = settings["compressor"].getDynamicObject())
         for (auto& prop : comp->getProperties())
-            if (auto* p = params.find (prop.name.toString()); p != nullptr && p->id.startsWith ("comp."))
+            if (auto* p = params.find (prop.name.toString());
+                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter"))
                 params.set (*p, (float) prop.value);
 
     if (juce::File root (settings["loopsRoot"].toString()); settings["loopsRoot"].toString().isNotEmpty() && root.isDirectory())
@@ -1307,7 +1439,7 @@ void Engine::saveSettings()
     {
         auto* comp = new juce::DynamicObject();
         for (auto& p : params.all())
-            if (p->id.startsWith ("comp."))
+            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter")
                 comp->setProperty (p->id, p->get());
         o->setProperty ("compressor", juce::var (comp));
     }

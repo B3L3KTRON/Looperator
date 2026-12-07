@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "CompressorPanel.h"
+#include "LimiterPanel.h"
 #include "SettingsPanel.h"
 #include "ControllerWizard.h"
 
@@ -226,7 +227,8 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
       drive (h, p ("drive")),
       crush (h, p ("crush")),
       phase (h, p ("phDiv"), false),
-      offset (h, p ("offset")),
+      keyLock (h, p ("keyLock"), "KEY"),
+      eqLo (h, p ("eqLo"), p ("killLo"), "LO"), eqMid (h, p ("eqMid"), p ("killMid"), "MID"), eqHi (h, p ("eqHi"), p ("killHi"), "HI"),
       vol (h, p ("vol"), true),
       meter (&h.engine.getChannel (channel).meter),
       sCut (h, p ("fltX"), true), sRes (h, p ("fltY"), true),
@@ -246,7 +248,6 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
         if (d == nullptr) return juce::String (U8 ("–"));
         return juce::String (d->numBeats * 60.0 / juce::jmax (20.0, hub.engine.clock.getTempo()), 2);
     };
-    offset.format = [] (float v) { return juce::String ((int) v); };
     pan.format = [] (float v) { return juce::String (v, 2); };
     recLen.format = [this] (float v) { auto i = (int) v; return i == 0 ? juce::String ("frei") : juce::String (LoopChannel::recBars[i]) + "T"; };
     speed.format = [] (float v) { static const char* s[] = { "0.25", "0.5", "1.", "2.", "4." }; return juce::String (s[juce::jlimit (0, 4, (int) v)]); };
@@ -315,7 +316,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
     recLen.setTooltip (U8 ("Aufnahmelänge in Takten"));
     phase.setTooltip (U8 ("PHASE /: macht den orangen Bereich stufenlos kleiner (startet stets von vorne) – 0 = aus, ca. 8 = drrrr, 15 = Ton (1 ms). Ideal für einen Drehknopf."));
     phase.setValueReadout (true);
-    offset.setTooltip (U8 ("Startversatz in 16teln"));
+    keyLock.setTooltip (U8 ("KEY: Key-Lock – Tempo ändern ohne Tonhöhe (Time-Stretch). Aus = wie im Original (Tonhöhe folgt dem Tempo)"));
     sCut.setTooltip ("Filter Cutoff"); sRes.setTooltip ("Filter Resonanz");
     sRnd.setTooltip ("Send Random Delay"); sBand.setTooltip ("Send Band Delay"); sHall.setTooltip ("Send Hall");
     vol.setTooltip ("Volume Kanal " + juce::String (ch + 1));
@@ -326,7 +327,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &star, &fileMenu, &rec, &half, &dbl, &beats, &gridSize, &grid, &lenInfo, &pos, &pan,
              &syncBtn, &revBtn, &dubBtn, &rndBtn, &wave, &editPattern, &clear, &pat, &speed, &recLen, &fltMode, &drive, &crush,
-             &phase, &offset, &vol, &meter, &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &solo })
+             &phase, &keyLock, &eqLo, &eqMid, &eqHi, &vol, &meter, &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &solo })
         addAndMakeVisible (c);
 }
 
@@ -365,7 +366,7 @@ void ClassicStrip::paint (juce::Graphics& g)
     maxLabel (g, { 350, 109, 46, 18 }, "PHASE /");
     static const char* lbl[] = { "CUT", "RES", "RND", "BND", "HAL" };
     for (int i = 0; i < 5; ++i)
-        maxLabel (g, { 548 + i * 28, 95, 24, 11 }, lbl[i], juce::Justification::centred, 8.5f);
+        maxLabel (g, { 548 + i * 28, 75, 24, 11 }, lbl[i], juce::Justification::centred, 8.5f);
 }
 
 void ClassicStrip::resized()
@@ -397,13 +398,16 @@ void ClassicStrip::resized()
     drive.setBounds (246, 109, 38, 18);
     crush.setBounds (308, 109, 38, 18);
     phase.setBounds (396, 109, 70, 18);
-    offset.setBounds (469, 109, 35, 18);
+    keyLock.setBounds (469, 109, 35, 18);
 
     vol.setBounds (512, 24, 20, 103);
     meter.setBounds (535, 24, 9, 103);
     MaxSlider* s[] = { &sCut, &sRes, &sRnd, &sBand, &sHall };
     for (int i = 0; i < 5; ++i)
-        s[i]->setBounds (548 + i * 28, 24, 24, 70);
+        s[i]->setBounds (548 + i * 28, 24, 24, 50);
+    eqLo.setBounds (548, 88, 44, 18);
+    eqMid.setBounds (595, 88, 44, 18);
+    eqHi.setBounds (642, 88, 44, 18);
     mute.setBounds (548, 109, 66, 18);
     solo.setBounds (618, 109, 68, 18);
 }
@@ -1083,7 +1087,8 @@ MainComponent::MainComponent (Engine& e)
       padCut (hub, e.params["pad.x"]), padVol (hub, e.params["pad.vol"]), padHold (hub, e.params["pad.hold"], "HOLD"),
       padClr (hub, e.params["pad.reset"], "CLR"),
       inMon (hub, e.params["in.mon"]), inA (hub, e.params["in.sendA"]), inB (hub, e.params["in.sendB"]), inC (hub, e.params["in.sendC"]),
-      declick (hub, e.params["declick"], "DECLICK")
+      declick (hub, e.params["declick"], "DECLICK"),
+      lockBtn (hub, e.params["lock"], "LOCK", true)
 {
     setOpaque (true);
     loopIndex.rescan (engine.loopsRoot, engine.formats);
@@ -1222,7 +1227,7 @@ MainComponent::MainComponent (Engine& e)
     };
     openSet.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> (U8 ("Setlist öffnen"), SceneStore::setsDir(), "*.json");
+        chooser = std::make_unique<juce::FileChooser> (U8 ("Setlist öffnen – oder alte DSCHIHAD-Set-Datei importieren"), SceneStore::setsDir(), "*");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) engine.openSetlist (fc.getResult()); });
     };
@@ -1256,7 +1261,11 @@ MainComponent::MainComponent (Engine& e)
     declick.setTooltip (U8 ("Loop-Declick: 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser"));
     compBtn.onClick = [this] { CompressorPanel::open (hub); };
     compBtn.setTooltip (U8 ("Master-Kompressor öffnen (für Live-Gigs)"));
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &learn, &setup, &uc33, &declick, &compBtn })
+    limBtn.onClick = [this] { LimiterPanel::open (hub); };
+    limBtn.setTooltip (U8 ("Master-Limiter öffnen: Ceiling, True Peak, Lautheit (LUFS)"));
+    lockBtn.setTooltip (U8 ("LOCK für die Bühne: Laden, Leeren, Löschen und Setlist-Wechsel per Maus gesperrt; Beenden fragt nach. "
+                            "Spielen, Aufnehmen, Effekte und MIDI/OSC funktionieren weiter."));
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &learn, &setup, &uc33, &declick, &compBtn, &limBtn, &lockBtn })
         addAndMakeVisible (c);
 
     // ---- engine callbacks ----------------------------------------------------
@@ -1344,8 +1353,16 @@ void MainComponent::tick()
         compBtn.toggled = ! compBtn.toggled;
         compBtn.repaint();
     }
-    if (compBtn.toggled)
-        repaint (1338, 860, 114, 24); // live GR readout
+    if (juce::Time::getMillisecondCounter() - lastAutosave > 30000)
+    {
+        lastAutosave = juce::Time::getMillisecondCounter();
+        engine.autosave(); // crash safety: every 30 s
+    }
+    if (limBtn.toggled != engine.params["limiter"].on())
+    {
+        limBtn.toggled = ! limBtn.toggled;
+        limBtn.repaint();
+    }
     if (engine.scenes.queued >= 0)
         setTable.update();
     static int slow = 0;
@@ -1430,6 +1447,15 @@ void MainComponent::paint (juce::Graphics& g)
     g.setFont (maxFont (10.0f));
     juce::StringArray info;
     info.add ("CPU " + juce::String ((int) (engine.deviceManager.getCpuUsage() * 100.0)) + " %");
+    {
+        juce::String dyn;
+        dyn << "COMP " << (engine.params["comp.on"].on() ? juce::String (engine.compressor.getGainReductionDb(), 1) + " dB" : juce::String ("aus"))
+            << "  ·  LIMIT " << (engine.params["limiter"].on() ? juce::String (engine.limiter.getGainReductionDb(), 1) + " dB" : juce::String ("aus"));
+        const float lufs = engine.limiter.getShortTermLufs();
+        if (lufs > -69.0f)
+            dyn << "  ·  " << juce::String (lufs, 1) << " LUFS";
+        info.add (dyn);
+    }
     if (auto* dev = engine.deviceManager.getCurrentAudioDevice())
     {
         info.add (dev->getName());
@@ -1439,14 +1465,24 @@ void MainComponent::paint (juce::Graphics& g)
         info.add (U8 ("kein Audio-Gerät – SETUP"));
     info.add ("OSC Port " + juce::String (engine.osc.getPort()) + "   MIDI-Maps " + juce::String (engine.midiMap.getNumMappings()));
     info.add (U8 ("Kanal wählen: Klick auf Modul / Tab"));
-    g.drawMultiLineText (info.joinIntoString ("\n"), 1224, 900, 226);
-    // COMP status next to its button
+    g.drawMultiLineText (info.joinIntoString ("\n"), 1224, 924, 226);
     {
-        const bool on = engine.params["comp.on"].on();
+        // dropouts: device xruns + blocks that nearly missed their deadline
+        const int xr = juce::jmax (0, engine.deviceManager.getXRunCount());
+        const int ov = engine.overloadCount.load();
+        g.setFont (maxFont (9.5f, xr + ov > 0));
+        g.setColour (xr + ov > 0 ? recRed : text.withAlpha (0.7f));
+        g.drawText (U8 ("Aussetzer ") + juce::String (xr) + U8 (" · Überlast ") + juce::String (ov),
+                    1340, 888, 112, 20, juce::Justification::centredLeft);
+    }
+
+    if (engine.params["lock"].on())
+    {
+        g.setColour (recRed);
+        g.fillRect (1290, 793, 160, 15);
+        g.setColour (juce::Colours::white);
         g.setFont (maxFont (10.0f, true));
-        g.setColour (on ? text : text.withAlpha (0.45f));
-        g.drawText (on ? "GR " + juce::String (engine.compressor.getGainReductionDb(), 1) + " dB" : juce::String ("aus"),
-                    1340, 862, 110, 20, juce::Justification::centredLeft);
+        g.drawText (U8 ("GESPERRT – LIVE-MODUS"), 1290, 793, 160, 15, juce::Justification::centred);
     }
 }
 
@@ -1539,6 +1575,8 @@ void MainComponent::resized()
     uc33.setBounds (1224, 836, 110, 20);
     declick.setBounds (1338, 836, 112, 20);
     compBtn.setBounds (1224, 862, 110, 20);
+    limBtn.setBounds (1338, 862, 112, 20);
+    lockBtn.setBounds (1224, 888, 110, 20);
 }
 
 void MainComponent::openSettings()

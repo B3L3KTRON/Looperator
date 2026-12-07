@@ -22,6 +22,30 @@ private:
     int size = 1, writePos = 0;
 };
 
+/** DJ-mixer style 3-band kill EQ: Linkwitz-Riley 24 dB/oct crossovers at 250 Hz and 2.5 kHz
+    (phase-compensated, so all bands at 0 dB sum flat), each band from full kill (-inf) to +6 dB.
+    Sleeps when all bands sit at 0 dB and engages with a short crossfade (no clicks). */
+class KillEq
+{
+public:
+    void prepare (double sampleRate);
+    void reset();
+    /** band gains as linear factors (0 = kill, 1 = flat, 2 = +6 dB) */
+    void setTargets (float lo, float mid, float hi) noexcept { tLo = lo; tMid = mid; tHi = hi; }
+    void process (float& l, float& r) noexcept;
+    static float knobToGain (float knob01, bool kill) noexcept; // 0 = kill, 0.5 = 0 dB, 1 = +6 dB
+
+private:
+    struct Svf { float g = 0, k = 1.41421f, a1 = 0, a2 = 0, a3 = 0, ic1 = 0, ic2 = 0;
+                 void setup (double sr, double f);
+                 void tick (float x, float& lp, float& hp) noexcept; };
+    struct Lr4 { Svf a, b, c, d; // LP cascade (a,b) and HP cascade (c,d)
+                 void setup (double sr, double f) { a.setup (sr, f); b.setup (sr, f); c.setup (sr, f); d.setup (sr, f); }
+                 void split (float x, float& lo, float& hi) noexcept; };
+    std::array<Lr4, 2> x1, x2, ap; // per channel: crossover 1, crossover 2, allpass for the low band
+    float tLo = 1, tMid = 1, tHi = 1, gLo = 1, gMid = 1, gHi = 1, coef = 0.001f, engage = 0.0f, engageCoef = 0.001f;
+};
+
 /** Chamberlin/TPT style filter with switchable type, used inside delays and channels. */
 class MorphFilter
 {
@@ -183,18 +207,68 @@ private:
     std::atomic<float> grMeter { 0.0f }, inMeter { -120.0f };
 };
 
+/** Brickwall master limiter for live sets (modern mastering-limiter design):
+    look-ahead with peak-hold + boxcar attack (no overshoot by design), inter-sample (true) peak
+    detection, AUTO release, stereo link, input GAIN and output CEILING. Measures true peak and
+    loudness (EBU R128 / ITU-R BS.1770 K-weighting: momentary 400 ms, short-term 3 s). */
 class MasterLimiter
 {
 public:
+    static const float releasesMs[6];   // 10 30 100 300 1000 AUTO(<0)
+    static const float lookaheadsMs[3]; // 0.5 1.5 5
+
+    struct Settings
+    {
+        bool enabled = true;
+        float gainDb = 0.0f, ceilingDb = -0.5f, releaseMs = -1.0f, lookMs = 1.5f, link = 1.0f;
+    };
+
     void prepare (double sampleRate);
-    void process (float* l, float* r, int n, bool enabled) noexcept;
-    float getGainReductionDb() const noexcept { return grDb; }
+    void reset();
+    void process (float* l, float* r, int n, const Settings& s) noexcept;
+
+    /** constant latency (samples) – the signal is always delayed, also in bypass (no jumps) */
+    int getLatency() const noexcept { return lookLen + tpDelay; }
+    float getGainReductionDb() const noexcept { return grDb.load (std::memory_order_relaxed); }
+    float getTruePeakDb() const noexcept { return tpDb.load (std::memory_order_relaxed); }
+    float getMomentaryLufs() const noexcept { return lufsM.load (std::memory_order_relaxed); }
+    float getShortTermLufs() const noexcept { return lufsS.load (std::memory_order_relaxed); }
+    float getMaxTruePeakDb() const noexcept { return tpMax.load (std::memory_order_relaxed); }
+    void resetPeakHold() noexcept { tpMax.store (-120.0f); }
+
+    static constexpr int historySize = 256;
+    std::array<std::atomic<float>, historySize> historyGr {}, historyOut {};
+    std::atomic<int> historyPos { 0 };
 
 private:
+    struct Chan
+    {
+        std::vector<float> delay;
+        std::vector<float> holdVal; std::vector<int> holdIdx; int holdHead = 0, holdTail = 0;
+        std::vector<float> box; double boxSum = 0.0; int boxPos = 0;
+        float env = 1.0f;
+        float hist[12] {}; int histPos = 0; // last input samples for the 4x true-peak interpolator
+        // K-weighting biquads (state)
+        float k1[2] {}, k2[2] {};
+    };
+    float truePeak (Chan& c, float x) noexcept;
+    float holdMin (Chan& c, float v, int idx) noexcept;
+    float kWeight (Chan& c, float x) noexcept;
+
     double sr = 48000.0;
-    float env = 1.0f, attackCoef = 0.0f, releaseCoef = 0.0f, grDb = 0.0f;
-    std::vector<float> lookL, lookR;
-    int lookPos = 0, lookLen = 64;
+    std::array<Chan, 2> ch;
+    static constexpr int tpTaps = 12, tpPhases = 4;
+    static constexpr int tpDelay = tpTaps / 2;   // group delay of the interpolator (input samples)
+    float tpCoef[tpPhases][tpTaps] {};
+    int lookLen = 72, maxLook = 512, writePos = 0, sampleIndex = 0;
+    float gainS = 1.0f, sustain = 0.0f;
+    // K-weighting coefficients
+    float s1b0 = 1, s1b1 = 0, s1b2 = 0, s1a1 = 0, s1a2 = 0, s2a1 = 0, s2a2 = 0;
+    // loudness: 100 ms blocks
+    double blockSum = 0.0; int blockCount = 0, blockLen = 4800;
+    std::array<double, 30> blocks {}; int blockPos = 0, blocksFilled = 0;
+    int historyCounter = 0; float histGrMin = 0.0f, histOutMax = -120.0f;
+    std::atomic<float> grDb { 0.0f }, tpDb { -120.0f }, tpMax { -120.0f }, lufsM { -70.0f }, lufsS { -70.0f };
 };
 
 } // namespace lr

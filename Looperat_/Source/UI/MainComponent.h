@@ -77,7 +77,8 @@ private:
     UMenu fltMode;
     NumBox drive, crush;
     MaxSlider phase;
-    NumBox offset;
+    MaxButton keyLock;
+    EqKill eqLo, eqMid, eqHi;
     MaxSlider vol;
     LedMeter meter;
     MaxSlider sCut, sRes, sRnd, sBand, sHall;
@@ -326,8 +327,9 @@ private:
     NumBox revSize, revDamp, revRet, inMon, inA, inB, inC;
 
     // system panel
-    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" }, compBtn { "COMP" };
-    MaxButton declick;
+    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" }, compBtn { "COMP" }, limBtn { "LIMITER" };
+    MaxButton declick, lockBtn;
+    juce::uint32 lastAutosave = 0;
     juce::StringArray logLines;
     std::unique_ptr<juce::FileChooser> chooser;
 

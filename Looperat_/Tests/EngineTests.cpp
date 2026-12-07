@@ -1,3 +1,4 @@
+#include <tuple>
 #include <set>
 // Headless tests: render the engine offline and check timing, DSP and control logic.
 #include "Engine/Engine.h"
@@ -130,6 +131,31 @@ static std::vector<float> referenceLevels (R& r)
         if (v < 0.0f)
             return {};
     return lv;
+}
+
+/** n-beat loop of a stereo sine (whole number of cycles, so it loops seamlessly) */
+static std::unique_ptr<LoopData> makeSineLoop (int beats, double bpm, double hz, float amp = 0.5f)
+{
+    auto d = std::make_unique<LoopData>();
+    const int frames = (int) std::round (beats * 60.0 / bpm * SR);
+    const double cycles = std::round (hz * frames / SR);
+    d->buffer.setSize (2, frames);
+    for (int i = 0; i < frames; ++i)
+        for (int c = 0; c < 2; ++c)
+            d->buffer.setSample (c, i, amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * cycles * i / frames));
+    d->numFrames = frames;
+    d->numBeats = beats;
+    d->sampleRate = SR;
+    d->name = "sine";
+    return d;
+}
+
+static double zeroCrossHz (const juce::AudioBuffer<float>& b, int from, int len)
+{
+    int zc = 0;
+    for (int i = from + 1; i < from + len; ++i)
+        if ((b.getSample (0, i - 1) < 0.0f) != (b.getSample (0, i) < 0.0f)) ++zc;
+    return zc * 0.5 * SR / len;
 }
 
 static void resetEngine (Engine& e)
@@ -400,6 +426,243 @@ int main()
         const float a = run (st, 0.5f, 1.0);
         CHECK (std::isfinite (a) && a > 0.1f && a < 0.5f, "AUTO-Release + Sidechain-HPF + Makeup stabil");
         CHECK (std::abs (BusCompressor::curve (-30.0f, st) + 30.0f) < 1.0e-4f, "unter dem Threshold: 1:1");
+    }
+
+    std::cout << "\n[6h] Master-Limiter (True Peak, Look-ahead, Lautheit)\n";
+    {
+        MasterLimiter lim;
+        lim.prepare (SR);
+        MasterLimiter::Settings ls;
+        ls.ceilingDb = -1.0f;
+        auto run = [&] (std::function<float (int)> fn, double secs, float& outPeak)
+        {
+            const int total = (int) (secs * SR);
+            std::vector<float> l ((size_t) BS), r ((size_t) BS);
+            outPeak = 0.0f;
+            for (int pos = 0; pos < total; pos += BS)
+            {
+                for (int i = 0; i < BS; ++i) l[(size_t) i] = r[(size_t) i] = fn (pos + i);
+                lim.process (l.data(), r.data(), BS, ls);
+                for (auto v : l) outPeak = juce::jmax (outPeak, std::abs (v));
+            }
+        };
+        const float ceil = juce::Decibels::decibelsToGain (-1.0f);
+        float pk = 0.0f;
+        run ([] (int k) { return 2.0f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * k / SR); }, 1.0, pk);
+        CHECK (pk <= ceil + 1.0e-4f, "+6 dB Sinus: Ausgang bleibt unter -1 dB (" + juce::String (juce::Decibels::gainToDecibels (pk), 2).toStdString() + " dB)");
+        CHECK (lim.getGainReductionDb() < -6.0f, "GR ~ -7 dB angezeigt");
+        lim.reset();
+        // transient after silence: look-ahead must catch it without the safety clipper doing the work
+        int clipped = 0;
+        {
+            std::vector<float> l ((size_t) BS), r ((size_t) BS);
+            for (int b = 0; b < 40; ++b)
+            {
+                for (int i = 0; i < BS; ++i)
+                {
+                    const int k = b * BS + i;
+                    l[(size_t) i] = r[(size_t) i] = (k >= 4800 && k < 4900) ? 1.6f * (float) std::sin (k * 0.3) : 0.0f;
+                }
+                lim.process (l.data(), r.data(), BS, ls);
+                for (auto v : l) clipped += std::abs (v) >= ceil * 0.9999f ? 1 : 0;
+            }
+        }
+        CHECK (clipped <= 2, "Transient wird per Look-ahead abgefangen, nicht geclippt (" + std::to_string (clipped) + " Samples am Limit)");
+        lim.reset();
+        // inter-sample peak: fs/4 sine at 45 degrees -> samples only 0.707, real peak 1.0
+        ls.ceilingDb = -0.5f;
+        run ([] (int k) { return (float) std::sin (juce::MathConstants<double>::halfPi * k + juce::MathConstants<double>::pi * 0.25); }, 0.5, pk);
+        CHECK (lim.getGainReductionDb() < -0.2f, "True Peak erkannt: Samples 0,707, echter Peak 1,0 -> wird reduziert");
+        lim.reset();
+        ls.enabled = false;
+        run ([] (int k) { return 0.1f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 997.0 * k / SR); }, 3.2, pk);
+        CHECK (std::abs (lim.getShortTermLufs() - (-20.0f)) < 0.4f, "Lautheit: 997 Hz, -20 dBFS stereo = -20 LUFS (" + juce::String (lim.getShortTermLufs(), 2).toStdString() + ")");
+        CHECK (lim.getLatency() == (int) (SR * 0.0015) + 6, "konstante Latenz ~1,6 ms (auch im Bypass)");
+    }
+
+    std::cout << "\n[6i] Kill-EQ\n";
+    for (auto [hz, band, other] : { std::tuple<double, const char*, const char*> { 80.0, "killLo", "killHi" },
+                                    { 1000.0, "killMid", "killLo" }, { 8000.0, "killHi", "killMid" } })
+    {
+        resetEngine (e);
+        e.setLoop (0, makeSineLoop (4, 120.0, hz));
+        e.params.set ("play", 1.0f);
+        Renderer r (e);
+        r.render (0.5);
+        const float ref = r.out.getRMSLevel (0, r.out.getNumSamples() - (int) SR / 4, (int) SR / 4);
+        e.params.set (juce::String ("ch1.") + other, 1.0f);
+        r.render (0.4);
+        const float keep = r.out.getRMSLevel (0, r.out.getNumSamples() - (int) SR / 4, (int) SR / 4);
+        e.params.set (juce::String ("ch1.") + band, 1.0f);
+        r.render (0.4);
+        const float killed = r.out.getRMSLevel (0, r.out.getNumSamples() - (int) SR / 4, (int) SR / 4);
+        CHECK (std::abs (juce::Decibels::gainToDecibels (keep / ref)) < 1.0f && killed < ref * 0.06f,
+               std::to_string ((int) hz) + " Hz: anderes Band unberührt (" + juce::String (juce::Decibels::gainToDecibels (keep / ref), 2).toStdString()
+               + " dB), eigenes Band gekillt (" + juce::String (juce::Decibels::gainToDecibels (killed / ref + 1.0e-9f), 1).toStdString() + " dB)");
+        CHECK (r.finite(), "EQ: keine NaN");
+    }
+    {
+        resetEngine (e);
+        e.setLoop (0, makeSineLoop (4, 120.0, 500.0));
+        e.params.set ("play", 1.0f);
+        Renderer r (e);
+        r.render (0.5);
+        const float ref = r.out.getRMSLevel (0, r.out.getNumSamples() - (int) SR / 4, (int) SR / 4);
+        for (auto id : { "ch1.eqLo", "ch1.eqMid", "ch1.eqHi" }) e.params.set (id, 1.0f); // all +6 dB
+        r.render (0.4);
+        const float up = r.out.getRMSLevel (0, r.out.getNumSamples() - (int) SR / 4, (int) SR / 4);
+        CHECK (std::abs (juce::Decibels::gainToDecibels (up / ref) - 6.0f) < 0.6f, "alle Bänder +6 dB = +6 dB (Bänder summieren sauber)");
+        CHECK (e.params["ch1.eqLo"].getText() == "6.0 dB" && KillEq::knobToGain (0.5f, false) == 1.0f && KillEq::knobToGain (0.0f, false) == 0.0f,
+               "Regler: Mitte = 0 dB, links = KILL, rechts = +6 dB");
+    }
+
+    std::cout << "\n[6j] Key-Lock: Tempo ohne Tonhöhe\n";
+    {
+        resetEngine (e);
+        e.setLoop (0, makeSineLoop (4, 120.0, 440.0));
+        e.params.set ("tempo", 150.0f);
+        e.params.set ("play", 1.0f);
+        Renderer r (e);
+        r.render (1.2);
+        const double repitch = zeroCrossHz (r.out, r.out.getNumSamples() - (int) SR, (int) SR);
+        CHECK (std::abs (repitch - 550.0) < 6.0, "ohne Key-Lock: 150 statt 120 BPM -> 440 Hz klingt als " + juce::String (repitch, 1).toStdString() + " Hz");
+        e.params.set ("ch1.keyLock", 1.0f);
+        r.render (1.2);
+        const int s0 = r.out.getNumSamples() - (int) SR;
+        const double locked = zeroCrossHz (r.out, s0, (int) SR);
+        CHECK (std::abs (locked - 440.0) < 4.0, "mit Key-Lock bleibt die Tonhöhe: " + juce::String (locked, 1).toStdString() + " Hz");
+        float lo = 10.0f, hi = 0.0f;
+        for (int k = 0; k < 40; ++k)
+        {
+            const float v = r.out.getRMSLevel (0, s0 + k * (int) (SR / 40), (int) (SR / 40));
+            lo = juce::jmin (lo, v); hi = juce::jmax (hi, v);
+        }
+        CHECK (juce::Decibels::gainToDecibels (hi / lo) < 1.5f, "Pegel gleichmäßig, kein Flattern (" + juce::String (juce::Decibels::gainToDecibels (hi / lo), 2).toStdString() + " dB)");
+        const float posBefore = e.getChannel (0).playPosition.load();
+        juce::ignoreUnused (posBefore);
+        CHECK (r.finite(), "Key-Lock: keine NaN");
+        e.params.set ("tempo", 90.0f); // slower than the loop
+        r.render (1.2);
+        const double slow = zeroCrossHz (r.out, r.out.getNumSamples() - (int) SR, (int) SR);
+        CHECK (std::abs (slow - 440.0) < 4.0, "auch langsamer (90 BPM): " + juce::String (slow, 1).toStdString() + " Hz");
+        e.params.set ("ch1.rnd", 1.0f);  // hard cuts with key-lock
+        e.params.set ("ch1.stutLen", 3.0f);
+        r.render (2.0);
+        e.params.set ("ch1.stut", 1.0f);
+        r.render (1.0);
+        e.params.set ("ch1.stut", 0.0f);
+        e.params.set ("ch1.rnd", 0.0f);
+        CHECK (r.finite() && r.out.getMagnitude (0, r.out.getNumSamples() - (int) SR, (int) SR) <= 0.6f, "Key-Lock + RND + Stutter stabil");
+        e.params.set ("ch1.keyLock", 0.0f);
+        r.render (0.2);
+        e.params.set ("tempo", 120.0f);
+    }
+
+    std::cout << "\n[6k] Import alter DSCHIHAD-Sets (coll)\n";
+    {
+        auto en = DschihadImport::parseColl ("1, lime 130 info;\n2, bastard 27;\n3, 0;\n"
+                                            "4, sehnsucht 126 debu_beat_32_71.aif \"my loop.wav\" bass\\ 2.aif;");
+        CHECK (en.size() == 3, "3 Einträge erkannt (leerer Eintrag 0 übersprungen): " + std::to_string (en.size()));
+        if (en.size() == 3)
+        {
+            CHECK (en[0].name == "lime" && en[0].tempo == 130.0, "Name + Tempo: lime 130");
+            CHECK (en[2].audio.size() == 3 && en[2].audio[1] == "my loop.wav" && en[2].audio[2] == "bass 2.aif",
+                   "Loop-Dateien inkl. Leerzeichen erkannt");
+        }
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("looperat-import");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        dir.getChildFile ("set_rave").replaceWithText ("1, jet 130;\n2, under 128;\n");
+        dir.getChildFile ("jet").replaceWithText ("1, JET_bass_64.aif;\n2, JET_pad_128.aif;\n3, JET_nord_64.aif;\n");
+        juce::String report;
+        auto sc = DschihadImport::toScenes (dir.getChildFile ("set_rave"), report);
+        CHECK (sc.size() == 2 && sc[0].name == "jet" && sc[0].tempo == 130.0 && sc[0].slots[1].file == "JET_pad_128.aif",
+               "Set -> Kompositionen, Loops aus der Kompositions-Datei: " + report.toStdString());
+        dir.getChildFile ("leer").create();
+        DschihadImport::toScenes (dir.getChildFile ("leer"), report);
+        CHECK (report.contains ("0 Byte"), "leere Datei (verlorener Inhalt) wird klar gemeldet");
+        dir.deleteRecursively();
+    }
+
+    std::cout << "\n[6l] Live-Sicherheit\n";
+    resetEngine (e);
+    {
+        e.setLoop (0, makeStepLoop (4, 120.0));
+        e.params.set ("lock", 1.0f);
+        e.clearChannel (0);
+        CHECK (e.getLoop (0) != nullptr, "LOCK: Kanal leeren per Maus blockiert");
+        e.params.set ("lock", 0.0f);
+        // autosave round trip uses the real settings folder: keep a copy of any existing one
+        auto f = Engine::autosaveFile();
+        juce::MemoryBlock backup;
+        const bool had = f.existsAsFile() && f.loadFileAsData (backup);
+        e.params.set ("ch1.eqLo", 0.2f);
+        CHECK (e.autosave() && f.existsAsFile(), "Autosave geschrieben (inkl. Aufnahme als WAV)");
+        e.params.set ("ch1.eqLo", 0.5f);
+        e.params.set ("play", 1.0f);
+        CHECK (e.restoreAutosave(), "Autosave wiederhergestellt");
+        for (int k = 0; k < 100 && std::abs (e.params["ch1.eqLo"].get() - 0.2f) > 1.0e-4f; ++k)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            float silence[BS] = {};
+            float* o[2] = { silence, silence };
+            const float* in[2] = { silence, silence };
+            e.processBlock (in, 2, o, 2, BS);
+            e.runHousekeeping();
+        }
+        CHECK (std::abs (e.params["ch1.eqLo"].get() - 0.2f) < 1.0e-4f && e.getLoop (0) != nullptr, "Zustand (EQ, Loop) ist zurück");
+        if (had) f.replaceWithData (backup.getData(), backup.getSize()); else f.deleteFile();
+    }
+
+    std::cout << "\n[6m] CPU-Last (Benchmark)\n";
+    {
+        auto bench = [&] (const char* what, std::function<void()> setup)
+        {
+            resetEngine (e);
+            for (int c = 0; c < Engine::numChannels; ++c)
+                e.setLoop (c, makeSineLoop (4, 120.0, 220.0 + 55.0 * c, 0.15f));
+            e.params.set ("play", 1.0f);
+            setup();
+            Renderer r (e);
+            r.render (0.5); // warm up
+            const double secs = 6.0;
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            r.render (secs);
+            const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+            const double pct = 100.0 * used / secs;
+            std::cout << "    " << what << ": " << juce::String (pct, 1) << " % eines CPU-Kerns\n";
+            return pct;
+        };
+        bench ("8 Kanaele, nur Wiedergabe", [] {});
+        const double worst = bench ("8 Kanaele, ALLES an (Key-Lock, EQ, Filter, Crush, Drive, Sends, Drums, Comp, Limiter 5 ms, Pad)", [&]
+        {
+            for (int c = 1; c <= 8; ++c)
+            {
+                auto id = [c] (const char* n) { return "ch" + juce::String (c) + "." + n; };
+                e.params.set (id ("keyLock"), 1.0f);
+                e.params.set (id ("eqLo"), 0.3f); e.params.set (id ("eqHi"), 0.7f);
+                e.params.set (id ("fltX"), 0.5f); e.params.set (id ("fltY"), 0.5f);
+                e.params.set (id ("crush"), 0.3f); e.params.set (id ("drive"), 0.3f);
+                e.params.set (id ("sendA"), 0.5f); e.params.set (id ("sendB"), 0.5f); e.params.set (id ("sendC"), 0.5f);
+            }
+            e.params.set ("tempo", 135.0f);
+            e.params.set ("comp.on", 1.0f);
+            e.params.set ("lim.look", 2.0f);
+            e.params.set ("pad.hold", 1.0f);
+            e.params.set ("drum.on", 1.0f);
+        });
+        bench ("  davon nur Key-Lock (8 Kanaele)", [&] { for (int c = 1; c <= 8; ++c) e.params.set ("ch" + juce::String (c) + ".keyLock", 1.0f); e.params.set ("tempo", 135.0f); });
+        bench ("  davon nur Filter (8 Kanaele)", [&] { for (int c = 1; c <= 8; ++c) { e.params.set ("ch" + juce::String (c) + ".fltX", 0.5f); e.params.set ("ch" + juce::String (c) + ".fltY", 0.5f); } });
+        bench ("  davon nur Kill-EQ (8 Kanaele)", [&] { for (int c = 1; c <= 8; ++c) e.params.set ("ch" + juce::String (c) + ".eqLo", 0.3f); });
+        bench ("  davon nur Sends + FX", [&] { for (int c = 1; c <= 8; ++c) for (auto n : { ".sendA", ".sendB", ".sendC" }) e.params.set ("ch" + juce::String (c) + n, 0.5f); });
+        bench ("  davon nur Comp + Limiter + Pad", [&] { e.params.set ("comp.on", 1.0f); e.params.set ("lim.look", 2.0f); e.params.set ("pad.hold", 1.0f); });
+       #ifdef NDEBUG
+        CHECK (worst < 35.0, "Worst Case bleibt deutlich unter einem Kern");
+       #else
+        juce::ignoreUnused (worst); // debug/ASan builds are not representative
+       #endif
+        e.params.set ("pad.hold", 0.0f);
+        e.params.set ("tempo", 120.0f);
     }
 
     std::cout << "\n[6g] Drum-Würfel\n";

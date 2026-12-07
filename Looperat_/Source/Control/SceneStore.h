@@ -25,6 +25,18 @@ struct Scene
     static Scene fromVar (const juce::var& v);
 };
 
+/** Reads old !DSCHIHAD set/composition files (Max "coll" text: `1, name 130 info;`).
+    Entries that name audio files become full compositions (first 8 = channels, next 4 = drums);
+    entries with only a name (+ tempo) are looked up as composition files of that name next to
+    the set file. */
+struct DschihadImport
+{
+    struct Entry { int index = 0; juce::String name; double tempo = 0.0; juce::StringArray audio; };
+    static std::vector<Entry> parseColl (const juce::String& text);
+    static std::vector<Scene> toScenes (const juce::File& setFile, juce::String& report);
+    static bool isAudioName (const juce::String& t);
+};
+
 /** A setlist: ordered list of scenes in one JSON file (Dschihad's track menu). */
 class SceneStore
 {

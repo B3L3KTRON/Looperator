@@ -193,6 +193,26 @@ private:
     float shown = -1.0f;
 };
 
+/** One band of the DJ kill EQ: drag = gain (-inf … 0 … +6 dB), click = KILL on/off,
+    double-click = 0 dB. Learn mode: click learns the gain, Shift+click learns the kill button. */
+class EqKill : public juce::Component, public juce::SettableTooltipClient, public Bound
+{
+public:
+    EqKill (BindingHub& h, Param& gain, Param& kill, const juce::String& label);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void refresh() override;
+    void repaintBound() override { repaint(); }
+private:
+    Param& kill;
+    juce::String label;
+    float startValue = 0.5f, shownGain = -1.0f;
+    bool dragged = false, shownKill = false, learnClick = false;
+};
+
 /** Segmented LED meter (green/yellow/red) with peak hold. */
 class LedMeter : public juce::Component
 {

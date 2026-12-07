@@ -64,6 +64,18 @@ public:
         if (juce::SystemStats::getEnvironmentVariable ("LOOPERAT_FAKE_AUDIO", {}) == "1"
             && engine->deviceManager.getCurrentAudioDevice() == nullptr)
             fakeAudio = std::make_unique<FakeAudio> (*engine);
+
+        // crash safety: the flag file survives only if the last session did not quit normally
+        if (engine->markRunning() && Engine::autosaveFile().existsAsFile())
+        {
+            const auto age = juce::Time::getCurrentTime() - Engine::autosaveFile().getLastModificationTime();
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon,
+                U8 ("Looperat wurde nicht normal beendet"),
+                U8 ("Soll der letzte automatisch gesicherte Stand wiederhergestellt werden?\n(gesichert vor ")
+                    + age.getDescription() + U8 (" – Loops, Effekte, Pattern, Auswahl)"),
+                U8 ("Wiederherstellen"), U8 ("Leer starten"), nullptr,
+                juce::ModalCallbackFunction::create ([this] (int r) { if (r == 1 && engine != nullptr) engine->restoreAutosave(); }));
+        }
     }
 
     void shutdown() override
@@ -72,6 +84,8 @@ public:
         {
             engine->saveSettings();
             engine->stopOutputRecording();
+            engine->autosave();
+            engine->markCleanExit();
         }
         fakeAudio.reset();
         window.reset();
@@ -79,7 +93,18 @@ public:
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        if (engine != nullptr && engine->params["lock"].on())
+        {
+            // LOCK: never quit by accident on stage
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, U8 ("Looperat beenden?"),
+                                                U8 ("LOCK ist aktiv (Live-Modus). Wirklich beenden?"), U8 ("Beenden"), "Weiterspielen", nullptr,
+                                                juce::ModalCallbackFunction::create ([this] (int r) { if (r == 1) quit(); }));
+            return;
+        }
+        quit();
+    }
 
 private:
     LooperatLookAndFeel lnf;

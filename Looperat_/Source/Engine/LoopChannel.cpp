@@ -16,13 +16,22 @@ static inline double wrapPositive (double x, double len) noexcept
 
 void LoopChannel::prepare (double sampleRate)
 {
+    eq.prepare (sampleRate);
     sr = sampleRate;
+    grainLen = juce::jmax (256, (int) (0.04 * sampleRate));
+    grainWindow.resize ((size_t) grainLen);
+    for (int k = 0; k < grainLen; ++k)
+        grainWindow[(size_t) k] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) k / (float) grainLen);
     filter.prepare (sampleRate);
     reset();
 }
 
 void LoopChannel::reset()
 {
+    eq.reset();
+    for (auto& gr : grains) gr.on = false;
+    klRunning = false;
+    klMix = 0.0f;
     filter.reset();
     smoothedGain = 0.0f;
     sSendA = sSendB = sSendC = 0.0f;
@@ -185,6 +194,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
     const bool patOn = p.pat->on();
     const double patSpeed = patternSpeeds[juce::jlimit (0, 2, p.patSpeed->getIndex())];
     const bool rndOn = p.rnd->on();
+    const bool keyLockOn = p.keyLock->on();
     const float phaseAmount = p.phDiv->get();
     const bool phaseOn = phaseAmount >= phaseDivOff;
     const double selA = juce::jlimit (0.0, 1.0, (double) p.selA->get());
@@ -192,6 +202,9 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
     const bool synced = p.sync->on();
     const bool overdub = p.dub->on();
 
+    eq.setTargets (KillEq::knobToGain (p.eqLo->get(), p.killLo->on()),
+                   KillEq::knobToGain (p.eqMid->get(), p.killMid->on()),
+                   KillEq::knobToGain (p.eqHi->get(), p.killHi->on()));
     const float crush = p.crush->get();
     const float drive = p.drive->get();
     const int fmode = p.fltMode->getIndex();
@@ -377,6 +390,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
         }
 
         // ---- declick: crossfade on discontinuities ------------------------
+        bool jumped = false;
         if (prevFrame >= 0.0)
         {
             const double expected = wrapPositive (prevFrame + prevInc, (double) N);
@@ -391,6 +405,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
                 const int repeatSamples = (repeatBeats > 0.0 && perSample > 0.0) ? (int) (repeatBeats / perSample) : xfLen * 4;
                 xfCur = juce::jlimit (4, xfLen, repeatSamples / 4);
                 xfCount = xfCur;
+                jumped = true;
             }
         }
         prevFrame = frame;
@@ -448,6 +463,68 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             r = r * t + orr * tailGain;
             xfFrom = wrapPositive (xfFrom + inc, (double) N);
             --xfCount;
+        }
+
+        // ---- key-lock: play grains at the natural rate, placed on the beat-locked position --------
+        {
+            const double natRate = d->sampleRate / sr;
+            const double beatsPerOut = std::abs (inc) / N * L;
+            const bool shortRepeat = repeatBeats > 0.0 && beatsPerOut > 0.0 && repeatBeats / beatsPerOut < 2.0 * grainLen;
+            const bool klWant = keyLockOn && N > 4 * grainLen && ! shortRepeat && std::abs (std::abs (inc) / natRate - 1.0) > 0.002;
+            if (klWant || klMix > 0.0f)
+            {
+                const double dir = inc < 0.0 ? -natRate : natRate;
+                if (klWant && ! klRunning)
+                {
+                    for (auto& gr : grains) gr.on = false;
+                    grains[0] = { frame, grainLen / 2, true, 1.0f }; // start at full weight: no dip
+                    grainTimer = grainLen / 2;
+                    klRunning = true;
+                }
+                else if (jumped && klRunning)
+                {
+                    // hard cut (stutter, RND, pattern): running grains fade out fast, a new one starts here
+                    for (auto& gr : grains)
+                        if (gr.on && gr.tail >= 1.0f) gr.tail = 0.999f;
+                    for (auto& gr : grains)
+                        if (! gr.on) { gr = { frame, grainLen / 2, true, 1.0f }; break; }
+                    grainTimer = grainLen / 2;
+                }
+                if (klRunning && --grainTimer <= 0)
+                {
+                    const int g = nextGrain (frame, *d);
+                    grains[(size_t) g].pos = wrapPositive (grains[(size_t) g].pos, (double) N);
+                    grainTimer = grainLen / 2;
+                }
+                float gl = 0.0f, gr2 = 0.0f;
+                const float tailStep = 1.0f / (float) xfLen;
+                for (auto& gr : grains)
+                {
+                    if (! gr.on) continue;
+                    float a, b;
+                    readStereo (gr.pos, a, b);
+                    float w = grainWindow[(size_t) juce::jlimit (0, grainLen - 1, gr.age)];
+                    if (gr.tail < 1.0f)
+                    {
+                        w *= gr.tail;
+                        gr.tail -= tailStep;
+                    }
+                    w *= edgeGain (gr.pos);
+                    gl += a * w;
+                    gr2 += b * w;
+                    gr.pos = wrapPositive (gr.pos + dir, (double) N);
+                    if (++gr.age >= grainLen || gr.tail <= 0.0f)
+                        gr.on = false;
+                }
+                klMix += ((klWant ? 1.0f : 0.0f) - klMix) * (1.0f - std::exp (-1.0f / (0.01f * (float) sr)));
+                if (! klWant && klMix < 1.0e-4f)
+                {
+                    klMix = 0.0f;
+                    klRunning = false;
+                }
+                l += (gl - l) * klMix;
+                r += (gr2 - r) * klMix;
+            }
         }
 
         if (i == 0)
@@ -512,6 +589,9 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             r = std::tanh (r * g) * comp;
         }
 
+        // ---- DJ kill EQ ---------------------------------------------------
+        eq.process (l, r);
+
         // ---- level, pan, sends -------------------------------------------
         const float ol = l * smoothedGain * sPanL;
         const float orr = r * smoothedGain * sPanR;
@@ -529,4 +609,65 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
         playPosition.store (-1.0f, std::memory_order_relaxed);
 }
 
+int LoopChannel::nextGrain (double target, const LoopData& d) noexcept
+{
+    // WSOLA: place the new grain near the beat-locked target where it best continues the grain
+    // that is fading out (cross-correlation search ±6 ms) – keeps sines and pads free of phasing
+    const int N = d.numFrames;
+    const auto* L0 = d.buffer.getReadPointer (0);
+    const auto* R0 = d.buffer.getReadPointer (1);
+    auto wrapIdx = [N] (long long k) { return (int) (((k % N) + N) % N); };
+
+    const Grain* ref = nullptr;
+    for (auto& gr : grains)
+        if (gr.on && gr.tail >= 1.0f && (ref == nullptr || gr.age > ref->age))
+            ref = &gr;
+
+    double best = target;
+    if (ref != nullptr)
+    {
+        // reference: what the fading grain is about to play (mono, decimated by 2)
+        constexpr int maxWin = 128;
+        float refBuf[maxWin];
+        const int win = juce::jmin (maxWin, (int) (0.004 * d.sampleRate) / 2);
+        int ri = wrapIdx ((long long) std::floor (ref->pos));
+        for (int k = 0; k < win; ++k)
+        {
+            refBuf[k] = L0[ri] + R0[ri];
+            ri += 2; if (ri >= N) ri -= N;
+        }
+        auto score = [&] (long long cand)
+        {
+            int ci = wrapIdx (cand);
+            float num = 0.0f, en = 1.0e-9f;
+            for (int k = 0; k < win; ++k)
+            {
+                const float b = L0[ci] + R0[ci];
+                num += refBuf[k] * b;
+                en += b * b;
+                ci += 2; if (ci >= N) ci -= N;
+            }
+            return num / std::sqrt (en);
+        };
+        // coarse-to-fine search ±6 ms around the beat-locked target
+        const int search = (int) (0.006 * d.sampleRate);
+        const long long t0 = (long long) std::floor (target);
+        long long bestC = t0;
+        float bestS = -1.0e30f;
+        for (int off = -search; off <= search; off += 4)
+            if (const float sc = score (t0 + off); sc > bestS) { bestS = sc; bestC = t0 + off; }
+        const long long coarse = bestC;
+        for (int off = -3; off <= 3; ++off)
+            if (const float sc = score (coarse + off); sc > bestS) { bestS = sc; bestC = coarse + off; }
+        best = target + (double) (bestC - t0);
+    }
+
+    int slot = 0;
+    for (int g = 0; g < (int) grains.size(); ++g)
+        if (! grains[(size_t) g].on) { slot = g; break; }
+    grains[(size_t) slot] = { best, 0, true, 1.0f };
+    return slot;
+}
+
 } // namespace lr
+

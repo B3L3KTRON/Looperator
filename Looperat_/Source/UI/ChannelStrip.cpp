@@ -128,6 +128,13 @@ void WaveView::mouseDown (const juce::MouseEvent& e)
     m.addItem (8, U8 ("Länge = 1 Takt"), d != nullptr);
     m.addItem (9, U8 ("Länge = 2 Takte"), d != nullptr);
     m.addItem (10, U8 ("Länge = 4 Takte"), d != nullptr);
+    {
+        juce::PopupMenu off;
+        const int cur = engine.getChannel (ch).p.offset->getIndex();
+        for (int k = 0; k < 16; ++k)
+            off.addItem (100 + k, k == 0 ? juce::String (U8 ("kein Versatz")) : "+" + juce::String (k) + "/16", true, k == cur);
+        m.addSubMenu ("Startversatz (16tel)", off, d != nullptr);
+    }
     m.addSeparator();
     m.addItem (6, "Im Finder zeigen", d != nullptr && d->file.existsAsFile());
     m.addItem (7, "Kanal leeren", d != nullptr);
@@ -146,7 +153,10 @@ void WaveView::mouseDown (const juce::MouseEvent& e)
             case 8: case 9: case 10:
                 if (dd) engine.changeLength (ch, (r == 8 ? 4.0 : r == 9 ? 8.0 : 16.0) / dd->numBeats);
                 break;
-            default: break;
+            default:
+                if (r >= 100 && r < 116)
+                    engine.params.set (*engine.getChannel (ch).p.offset, (float) (r - 100));
+                break;
         }
     });
 }
