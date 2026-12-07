@@ -43,7 +43,8 @@ public:
 
     // ---- channel operations (message thread) ---------------------------------
     void loadFile (int ch, const juce::File& f, double beatsOverride = 0.0);
-    void resetPad(); // PAD CLR: drawn trail, X/Y and echoes back to zero
+    void resetPad();
+    void randomiseDrums(); // drum dice: new groove on every press // PAD CLR: drawn trail, X/Y and echoes back to zero
     bool saveSetlistAs (const juce::File& f); // "write mastercomp"
     void randomisePattern (int ch);
     void resetPattern (int ch);
@@ -99,6 +100,7 @@ public:
     std::atomic<float> meterL { 0.0f }, meterR { 0.0f }, inputMeter { 0.0f };
     std::atomic<float> limiterGr { 0.0f };
     std::atomic<float> padActivity { 0.0f };
+    BusCompressor compressor; // master bus compressor (UI reads GR / history)
     std::atomic<bool> sceneSwapPending { false };
 
     // ---- AudioIODeviceCallback ----------------------------------------------------
@@ -193,6 +195,8 @@ private:
     Param* g_declick = nullptr;
     Param *g_pad_time = nullptr, *g_pad_x = nullptr, *g_pad_y = nullptr, *g_pad_pan = nullptr,
           *g_pad_vol = nullptr, *g_pad_touch = nullptr, *g_pad_hold = nullptr;
+    Param *g_comp_on = nullptr, *g_comp_thr = nullptr, *g_comp_ratio = nullptr, *g_comp_att = nullptr, *g_comp_rel = nullptr,
+          *g_comp_knee = nullptr, *g_comp_makeup = nullptr, *g_comp_mix = nullptr, *g_comp_hpf = nullptr;
     Param *g_bdl_fb = nullptr, *g_bdl_freq = nullptr, *g_bdl_ret = nullptr, *g_bdl_time = nullptr, *g_clockOut = nullptr, *g_friction = nullptr, *g_in_mon = nullptr, *g_in_sendA = nullptr, *g_in_sendB = nullptr, *g_in_sendC = nullptr, *g_limiter = nullptr, *g_master = nullptr, *g_play = nullptr, *g_quant = nullptr, *g_rdl_fb = nullptr, *g_rdl_freeze = nullptr, *g_rdl_noTrip = nullptr, *g_rdl_rand = nullptr, *g_rdl_ret = nullptr, *g_rev_damp = nullptr, *g_rev_ret = nullptr, *g_rev_size = nullptr, *g_tempo = nullptr;
 
     juce::ThreadPool loaderPool { 2 };

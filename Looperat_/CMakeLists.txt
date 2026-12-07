@@ -102,7 +102,8 @@ target_sources(Looperat PRIVATE
     Source/UI/ChannelStrip.cpp
     Source/UI/MainComponent.cpp
     Source/UI/SettingsPanel.cpp
-    Source/UI/ControllerWizard.cpp)
+    Source/UI/ControllerWizard.cpp
+    Source/UI/CompressorPanel.cpp)
 
 looperat_configure(Looperat)
 target_link_libraries(Looperat PRIVATE juce::juce_recommended_lto_flags)

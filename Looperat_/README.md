@@ -251,7 +251,9 @@ und enthält keinen Code aus dem Original-Patch.
 ## Neu in dieser Version
 
 - **Wellenform = Grid-Auswahl:** Klick wählt einen Grid-Teil, Ziehen mehrere, Doppelklick den ganzen Loop. Nur der orange Bereich läuft – im Takt. Laden nur noch per Drag & Drop oder Rechtsklick.
-- **PHASE /** (wie im Original): macht den orangen Bereich 1/2 … 1/16 so lang, startet dabei immer von vorne – bis es brummt. Liegt beim UC-33 auf Regler-Reihe 2.
-- **grid (Stutter):** startet am Anfang des aktuellen Grid-Teils, spielt ihn zweimal und halbiert dann die Länge bei jeder Wiederholung bis „drrrr“.
+- **PHASE /** (wie im Original, aber stufenlos): macht den orangen Bereich immer kürzer und startet dabei stets von vorne – über Stutter und „drrrr“ bis zum Ton (15 = 1 ms ≈ 1 kHz). Liegt beim UC-33 auf Regler-Reihe 2 (128 Stufen).
+- **grid (Stutter):** startet am Anfang des aktuellen Grid-Teils, spielt ihn zweimal und halbiert dann die Länge bei jeder Wiederholung – bis hinunter zu 1 ms, also bis zum Ton.
 - **RND (Würfel-Symbol im Kanal, auch im Pattern-Editor):** springt bei jedem Grid-Schritt zufällig zwischen den Teilen der Auswahl – Vocal-Cuts.
 - **Delay-Pad CLR:** löscht Zeichnung, setzt X/Y zurück und stoppt die Echos.
+- **Drum-Würfel** (Würfel-Symbol unten links im Drum-Modul): jeder Klick würfelt ein neues Pattern – Kick auf der 1, Clap auf 2 und 4, Hats als 8tel, 16tel oder Offbeats, Rims synkopiert. Per MIDI-Learn auf eine Taste legbar (`drum.dice`).
+- **Master-Kompressor** (Knopf **COMP** im SYSTEM-Feld öffnet das Fenster): Bus-Kompressor im Stil der klassischen VCA-Summenkompressoren mit festen Stufen für RATIO (1,5/2/4/10:1), ATTACK (0,1–30 ms) und RELEASE (0,1–1,2 s oder AUTO), dazu Soft-Knee, Sidechain-Hochpass gegen Pumpen durch die Kick, MAKEUP und MIX für Parallel-Kompression. Übertragungskurve mit Live-Punkt, GR-Meter und Verlauf, Presets GLUE · PUNCH · LIVE SAFE · PARALLEL. Ohne Latenz, klickfrei schaltbar, sitzt vor Master-Fader und Limiter; die Einstellungen bleiben gespeichert.

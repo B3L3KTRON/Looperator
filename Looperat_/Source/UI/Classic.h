@@ -208,7 +208,7 @@ private:
 };
 
 /** Grid of small value buttons (delay times "0.25 0.5 0.75 …") bound to a Choice param. */
-class ChoiceGrid : public juce::Component, public Bound
+class ChoiceGrid : public juce::Component, public juce::SettableTooltipClient, public Bound
 {
 public:
     ChoiceGrid (BindingHub& h, Param& p, int columns);

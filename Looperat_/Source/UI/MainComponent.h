@@ -121,7 +121,7 @@ private:
     std::array<std::unique_ptr<FreeMenu>, 4> names;
     std::array<std::unique_ptr<NumBox>, 4> levels;
     StepLanes lanes;
-    PlainIcon clearBtn { IconButton::Cross };
+    PlainIcon clearBtn { IconButton::Cross }, diceBtn { IconButton::Dice };
     NumBox swing;
     UMenu fltMode;
     NumBox drive, crush;
@@ -326,7 +326,7 @@ private:
     NumBox revSize, revDamp, revRet, inMon, inA, inB, inC;
 
     // system panel
-    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" };
+    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" }, compBtn { "COMP" };
     MaxButton declick;
     juce::StringArray logLines;
     std::unique_ptr<juce::FileChooser> chooser;

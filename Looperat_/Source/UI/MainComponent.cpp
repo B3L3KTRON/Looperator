@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "CompressorPanel.h"
 #include "SettingsPanel.h"
 #include "ControllerWizard.h"
 
@@ -56,7 +57,7 @@ void ClassicWave::paint (juce::Graphics& g)
         const int grid = LoopChannel::gridDivisions[juce::jlimit (0, 6, chan.p.stutLen->getIndex())];
         const float sA = std::floor (chan.p.selA->get() * grid + 1.0e-4f) / grid;
         const float sB = juce::jmax (sA + 1.0f / grid, std::ceil (chan.p.selB->get() * grid - 1.0e-4f) / grid);
-        const bool playingPart = pos >= 0.0f && (chan.p.rnd->on() || chan.p.stut->on() || chan.p.phDiv->getIndex() > 0);
+        const bool playingPart = pos >= 0.0f && (chan.p.rnd->on() || chan.p.stut->on() || chan.p.phDiv->get() >= LoopChannel::phaseDivOff);
         float hotStart = sA, hotEnd = juce::jmin (1.0f, sB);
         if (playingPart)
         {
@@ -312,7 +313,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
     gridSize.setTooltip (U8 ("GRID SIZ: Loop in N Segmente teilen (grid hält das laufende Segment)"));
     speed.setTooltip (U8 ("Tempo-Teiler: Geschwindigkeit relativ zur Master-Phase"));
     recLen.setTooltip (U8 ("Aufnahmelänge in Takten"));
-    phase.setTooltip (U8 ("PHASE /: macht den orangen Bereich immer kleiner (startet stets von vorne) – 0 = aus, 15 = drrrr. Ideal für einen Drehknopf."));
+    phase.setTooltip (U8 ("PHASE /: macht den orangen Bereich stufenlos kleiner (startet stets von vorne) – 0 = aus, ca. 8 = drrrr, 15 = Ton (1 ms). Ideal für einen Drehknopf."));
     phase.setValueReadout (true);
     offset.setTooltip (U8 ("Startversatz in 16teln"));
     sCut.setTooltip ("Filter Cutoff"); sRes.setTooltip ("Filter Resonanz");
@@ -532,11 +533,13 @@ DrumPanel::DrumPanel (BindingHub& h)
                 hub.engine.params.set (*hub.engine.getDrums().p.steps[v][s], 0.0f);
     };
     clearBtn.setTooltip (U8 ("Pattern löschen"));
+    diceBtn.onClick = [this] { hub.engine.randomiseDrums(); };
+    diceBtn.setTooltip (U8 ("Würfeln: bei jedem Klick ein neues Drum-Pattern (Kick auf der 1, Clap auf 2 und 4, zufällige Hats/Rims)"));
     stepInfo.source = [this] { auto s = hub.engine.getDrums().currentStep.load(); return s < 0 ? juce::String (U8 ("–")) : juce::String (s + 1); };
     swing.setTooltip ("Swing");
     power.setTooltip (U8 ("Step-Sequencer an/aus"));
     for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &star, &lanes, &clearBtn, &swing, &fltMode, &drive, &crush, &stepInfo, &vol, &meter,
+             &star, &lanes, &clearBtn, &diceBtn, &swing, &fltMode, &drive, &crush, &stepInfo, &vol, &meter,
              &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &power })
         addAndMakeVisible (c);
 }
@@ -590,6 +593,7 @@ void DrumPanel::resized()
         levels[(size_t) v]->setBounds (3, 24 + v * 32 + 7, 22, 18);
     lanes.setBounds (26, 24, 478, 128);
     clearBtn.setBounds (3, 155, 20, 18);
+    diceBtn.setBounds (26, 155, 20, 18);
     swing.setBounds (72, 155, 40, 18);
     fltMode.setBounds (162, 155, 64, 18);
     drive.setBounds (246, 155, 38, 18);
@@ -1250,7 +1254,9 @@ MainComponent::MainComponent (Engine& e)
     uc33.onClick = [this] { openControllerWizard (engine); };
     uc33.setTooltip ("M-Audio UC-33 einrichten");
     declick.setTooltip (U8 ("Loop-Declick: 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser"));
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &learn, &setup, &uc33, &declick })
+    compBtn.onClick = [this] { CompressorPanel::open (hub); };
+    compBtn.setTooltip (U8 ("Master-Kompressor öffnen (für Live-Gigs)"));
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &learn, &setup, &uc33, &declick, &compBtn })
         addAndMakeVisible (c);
 
     // ---- engine callbacks ----------------------------------------------------
@@ -1333,6 +1339,13 @@ void MainComponent::tick()
     phaseBox.tick();
     learn.toggled = hub.learnMode;
     learn.repaint();
+    if (compBtn.toggled != engine.params["comp.on"].on())
+    {
+        compBtn.toggled = ! compBtn.toggled;
+        compBtn.repaint();
+    }
+    if (compBtn.toggled)
+        repaint (1338, 860, 114, 24); // live GR readout
     if (engine.scenes.queued >= 0)
         setTable.update();
     static int slow = 0;
@@ -1426,7 +1439,15 @@ void MainComponent::paint (juce::Graphics& g)
         info.add (U8 ("kein Audio-Gerät – SETUP"));
     info.add ("OSC Port " + juce::String (engine.osc.getPort()) + "   MIDI-Maps " + juce::String (engine.midiMap.getNumMappings()));
     info.add (U8 ("Kanal wählen: Klick auf Modul / Tab"));
-    g.drawMultiLineText (info.joinIntoString ("\n"), 1224, 874, 226);
+    g.drawMultiLineText (info.joinIntoString ("\n"), 1224, 900, 226);
+    // COMP status next to its button
+    {
+        const bool on = engine.params["comp.on"].on();
+        g.setFont (maxFont (10.0f, true));
+        g.setColour (on ? text : text.withAlpha (0.45f));
+        g.drawText (on ? "GR " + juce::String (engine.compressor.getGainReductionDb(), 1) + " dB" : juce::String ("aus"),
+                    1340, 862, 110, 20, juce::Justification::centredLeft);
+    }
 }
 
 void MainComponent::resized()
@@ -1517,6 +1538,7 @@ void MainComponent::resized()
     setup.setBounds (1338, 810, 112, 20);
     uc33.setBounds (1224, 836, 110, 20);
     declick.setBounds (1338, 836, 112, 20);
+    compBtn.setBounds (1224, 862, 110, 20);
 }
 
 void MainComponent::openSettings()

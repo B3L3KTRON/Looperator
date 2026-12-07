@@ -30,6 +30,7 @@ struct Param
     juce::StringArray choices;
     juce::StringArray oscAliases; // e.g. legacy Dschihad/Lemur addresses
     bool storedInScene = true;
+    std::function<juce::String (float)> toText; // optional display format
 
     std::atomic<float> value { 0.0f };
 

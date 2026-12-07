@@ -301,7 +301,9 @@ int main()
         auto beatPeak = referenceLevels (r); // ends at 2.5 s
         e.params.set ("ch1.selA", 0.5f);     // part 3 = 1 beat
         e.params.set ("ch1.selB", 0.75f);
-        e.params.set ("ch1.phDiv", 1.0f);    // "1" -> region / 2 = 1/2 beat = 250 ms
+        // exponential knob: amount for exactly half the region (1 beat -> 1/2 beat = 250 ms)
+        const float half = (float) (15.0 * std::log (0.5) / std::log (0.001 * 2.0 / 1.0));
+        e.params.set ("ch1.phDiv", half);
         r.render (0.5);
         const int s0 = r.out.getNumSamples();
         r.render (2.0);
@@ -311,13 +313,17 @@ int main()
             every250 = every250 && std::abs ((on[k] - on[k - 1]) / SR - 0.25) < 0.01;
         for (auto o : on)
             allPart3 = allPart3 && std::abs (r.level (o) - beatPeak[2]) < 0.03f;
-        CHECK (every250 && allPart3, "PHASE / 1: Teil 3 startet alle 250 ms von vorne (" + std::to_string (on.size()) + " Klicks)");
+        CHECK (every250 && allPart3, "PHASE / halbe Länge: Teil 3 startet alle 250 ms von vorne (" + std::to_string (on.size()) + " Klicks)");
         CHECK (std::abs (e.getChannel (0).hotEnd.load() - e.getChannel (0).hotStart.load() - 0.125f) < 0.001f, "oranger Bereich zeigt die verkleinerte Länge");
-        e.params.set ("ch1.phDiv", 15.0f); // region / 16 = 31 ms -> buzz
+        e.params.set ("ch1.phDiv", 15.0f); // 1 ms repeat = tone
         r.render (0.3);
+        const float tl = e.getChannel (0).hotEnd.load() - e.getChannel (0).hotStart.load();
+        CHECK (std::abs (tl * 4.0f * 0.5f - 0.001f) < 0.0001f, "PHASE / 15 = 1 ms Wiederholung (Ton ~1 kHz)");
         const int s1 = r.out.getNumSamples();
         r.render (1.0);
-        CHECK (r.out.getRMSLevel (0, s1, r.out.getNumSamples() - s1) > 0.02f && r.finite(), "PHASE / 15 brummt (drrrr)");
+        CHECK (r.out.getRMSLevel (0, s1, r.out.getNumSamples() - s1) > 0.02f && r.finite(), "PHASE / 15 klingt weiter (Ton)");
+        CHECK (e.params["ch1.phDiv"].getText() == "15.0" && e.params["ch1.phDiv"].kind == ParamKind::Continuous,
+               "PHASE / stufenlos (128 Schritte am Drehknopf)");
         CHECK (e.params.find ("ch1.phDiv")->oscAliases.contains ("/ch1_PhaseDiv.x"), "OSC /ch1_PhaseDiv.x steuert PHASE /");
     }
 
@@ -357,6 +363,65 @@ int main()
         e.scenes.scenes.clear();
         e.scenes.file = oldSet;
         dir.deleteRecursively();
+    }
+
+    std::cout << "\n[6f] Master-Kompressor\n";
+    {
+        BusCompressor c;
+        c.prepare (SR);
+        auto run = [&] (BusCompressor::Settings st, float amp, double secs)
+        {
+            const int total = (int) (secs * SR);
+            std::vector<float> l ((size_t) BS), r ((size_t) BS);
+            float lastPeak = 0.0f;
+            for (int pos = 0; pos < total; pos += BS)
+            {
+                for (int i = 0; i < BS; ++i)
+                    l[(size_t) i] = r[(size_t) i] = amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * (pos + i) / SR);
+                c.process (l.data(), r.data(), BS, st);
+                if (pos > total - (int) SR / 10)
+                    for (auto v : l) lastPeak = juce::jmax (lastPeak, std::abs (v));
+            }
+            return lastPeak;
+        };
+        BusCompressor::Settings st;
+        st.enabled = false;
+        CHECK (std::abs (run (st, 0.5f, 0.3) - 0.5f) < 1.0e-3f, "aus = Signal unverändert");
+        st.enabled = true; st.thresholdDb = -20.0f; st.ratio = 4.0f; st.kneeDb = 0.0f; st.attackMs = 1.0f;
+        st.releaseS = 0.1f; st.hpf = 0.0f; st.makeupDb = 0.0f; st.mix = 1.0f;
+        const float outPk = run (st, 0.5f, 1.0);
+        const float outDb = juce::Decibels::gainToDecibels (outPk);
+        // -6 dB in, threshold -20, 4:1 -> -20 + 14/4 = -16.5 dB
+        CHECK (std::abs (outDb - (-16.5f)) < 1.0f, "4:1 ab -20 dB: -6 dB -> " + juce::String (outDb, 1).toStdString() + " dB (soll -16,5)");
+        CHECK (std::abs (c.getGainReductionDb() - (-10.5f)) < 1.0f, "GR-Anzeige ~ -10,5 dB");
+        st.mix = 0.0f;
+        CHECK (std::abs (run (st, 0.5f, 0.5) - 0.5f) < 0.01f, "MIX 0 % = trocken (parallel)");
+        st.mix = 1.0f; st.releaseS = -1.0f; st.hpf = 90.0f; st.makeupDb = 6.0f; st.kneeDb = 6.0f;
+        const float a = run (st, 0.5f, 1.0);
+        CHECK (std::isfinite (a) && a > 0.1f && a < 0.5f, "AUTO-Release + Sidechain-HPF + Makeup stabil");
+        CHECK (std::abs (BusCompressor::curve (-30.0f, st) + 30.0f) < 1.0e-4f, "unter dem Threshold: 1:1");
+    }
+
+    std::cout << "\n[6g] Drum-Würfel\n";
+    resetEngine (e);
+    {
+        auto snapshot = [&]
+        {
+            std::vector<float> v;
+            for (int a = 0; a < DrumSeq::numVoices; ++a)
+                for (int b = 0; b < DrumSeq::numSteps; ++b)
+                    v.push_back (e.getDrums().p.steps[a][b]->get());
+            return v;
+        };
+        e.randomiseDrums();
+        auto p1 = snapshot();
+        e.randomiseDrums();
+        auto p2 = snapshot();
+        CHECK (p1 != p2, "jeder Klick ergibt ein neues Pattern");
+        CHECK (e.getDrums().p.steps[0][0]->get() > 0.5f, "Kick immer auf der 1");
+        int hats = 0;
+        for (int b = 0; b < DrumSeq::numSteps; ++b) hats += e.getDrums().p.steps[3][b]->get() > 0.0f ? 1 : 0;
+        CHECK (hats >= 2, "Hi-Hats gesetzt (" + std::to_string (hats) + ")");
     }
 
     std::cout << "\n[6c] RND: Grid-Teile springen zufällig\n";

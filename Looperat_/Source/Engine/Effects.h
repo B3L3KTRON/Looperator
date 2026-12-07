@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <atomic>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 #include <vector>
@@ -136,6 +138,51 @@ private:
 };
 
 /** Brick-wall-ish master limiter with soft knee clip as last stage. */
+/** Master bus compressor for live gigs – modelled on the classic VCA "bus glue" compressor
+    (stepped ratio / attack / release incl. AUTO release) with the conveniences of modern
+    mastering compressors: soft knee, sidechain high-pass, parallel MIX, makeup, GR history.
+    Feed-forward, stereo-linked, zero latency (no look-ahead: it is played live). */
+class BusCompressor
+{
+public:
+    static const float ratios[4];        // 1.5 2 4 10
+    static const float attacksMs[6];     // 0.1 0.3 1 3 10 30
+    static const float releasesS[5];     // 0.1 0.3 0.6 1.2 AUTO(<0)
+    static const float hpfHz[4];         // off 60 90 150
+
+    struct Settings
+    {
+        bool enabled = false;
+        float thresholdDb = -10.0f, ratio = 2.0f, attackMs = 10.0f, releaseS = -1.0f /* auto */;
+        float kneeDb = 6.0f, makeupDb = 0.0f, mix = 1.0f, hpf = 90.0f;
+    };
+
+    void prepare (double sampleRate);
+    void reset();
+    void process (float* l, float* r, int n, const Settings& s) noexcept;
+
+    float getGainReductionDb() const noexcept { return grMeter.load (std::memory_order_relaxed); }
+    float getInputDb() const noexcept { return inMeter.load (std::memory_order_relaxed); }
+    /** static curve (input dB -> output dB) for the UI */
+    static float curve (float inDb, const Settings& s) noexcept;
+
+    // GR history for the window (written on the audio thread, read by the UI)
+    static constexpr int historySize = 256;
+    std::array<std::atomic<float>, historySize> history {};
+    std::atomic<int> historyPos { 0 };
+
+private:
+    double sr = 48000.0;
+    float env = 0.0f;           // smoothed gain reduction (dB, <= 0)
+    float sustain = 0.0f;       // auto release: how long we have been compressing
+    float hpfState[2][2] {};    // sidechain 2-pole HP (two 1-pole stages) per channel
+    float wetGain = 0.0f;       // smoothed on/off (click-free bypass)
+    float makeupLin = 1.0f, mixS = 1.0f;
+    int historyCounter = 0;
+    float historyMin = 0.0f;
+    std::atomic<float> grMeter { 0.0f }, inMeter { -120.0f };
+};
+
 class MasterLimiter
 {
 public:

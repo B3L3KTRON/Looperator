@@ -389,11 +389,14 @@ void IconButton::drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> 
             break;
         case Dice:
         {
-            auto b = r.reduced (r.getWidth() * 0.22f);
-            g.drawRoundedRectangle (b, 2.0f, 1.2f);
-            const float dot = juce::jmax (1.6f, b.getWidth() * 0.16f);
-            for (auto f : { 0.25f, 0.5f, 0.75f })
-                g.fillEllipse (b.getX() + b.getWidth() * f - dot * 0.5f, b.getY() + b.getHeight() * f - dot * 0.5f, dot, dot);
+            // a die showing five
+            const float side = juce::jmin (r.getWidth(), r.getHeight()) * 0.72f;
+            auto b = juce::Rectangle<float> (side, side).withCentre (r.getCentre());
+            g.drawRoundedRectangle (b, side * 0.2f, 1.2f);
+            const float dot = juce::jmax (1.8f, side * 0.17f);
+            auto pip = [&] (float fx, float fy)
+            { g.fillEllipse (b.getX() + b.getWidth() * fx - dot * 0.5f, b.getY() + b.getHeight() * fy - dot * 0.5f, dot, dot); };
+            pip (0.27f, 0.27f); pip (0.73f, 0.27f); pip (0.5f, 0.5f); pip (0.27f, 0.73f); pip (0.73f, 0.73f);
             break;
         }
         case Letter:

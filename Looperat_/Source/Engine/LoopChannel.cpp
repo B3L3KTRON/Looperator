@@ -185,7 +185,8 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
     const bool patOn = p.pat->on();
     const double patSpeed = patternSpeeds[juce::jlimit (0, 2, p.patSpeed->getIndex())];
     const bool rndOn = p.rnd->on();
-    const int phaseDiv = juce::jlimit (0, 15, p.phDiv->getIndex()) + 1; // 1 = off
+    const float phaseAmount = p.phDiv->get();
+    const bool phaseOn = phaseAmount >= phaseDivOff;
     const double selA = juce::jlimit (0.0, 1.0, (double) p.selA->get());
     const double selB = juce::jlimit (0.0, 1.0, (double) p.selB->get());
     const bool synced = p.sync->on();
@@ -297,11 +298,14 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
         else if (i == 0)
             currentPatternStep.store (-1, std::memory_order_relaxed);
 
-        if (phaseDiv > 1)
+        const double beatsPerSec = ctx.masterBps * sr;
+        double repeatBeats = 0.0; // > 0 while a short repeat is running (for the crossfade length)
+        if (phaseOn)
         {
-            // PHASE /: the playing region shrinks to 1/N, always restarting at its beginning,
-            // locked to the master phase (same as phase mod (1/N) of the Dschihad phasor)
-            const double len = (hotB - hotA) / phaseDiv;
+            // PHASE /: the playing region shrinks, always restarting at its beginning, locked to the
+            // master phase (phase mod len) – continuously down to 1 ms, where the repeat becomes a tone
+            const double len = phaseDivLength (hotB - hotA, phaseAmount, beatsPerSec);
+            repeatBeats = len;
             const double rel = (rndOn && parts > 1) ? wrapPositive (lbRaw, seg)
                                                    : (patOn ? pos - hotA : wrapPositive (lbRaw, RL));
             pos = hotA + wrapPositive (rel, len);
@@ -325,8 +329,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             {
                 stutPhase += beatInc;
             }
-            const double beatsPerSec = ctx.masterBps * sr;
-            const double minLen = juce::jmax (seg / 64.0, beatsPerSec > 0.0 ? 0.012 * beatsPerSec : seg / 64.0);
+            const double minLen = beatsPerSec > 0.0 ? minRepeatSeconds * beatsPerSec : seg / 512.0;
             while (stutPhase >= stutCur)
             {
                 stutPhase -= stutCur;
@@ -340,6 +343,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
                 }
             }
             pos = wrapPositive (stutAnchor + stutPhase, L);
+            repeatBeats = stutCur;
             hotA = stutAnchor;
             hotB = stutAnchor + stutCur;
         }
@@ -363,7 +367,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
         double frame = wrapPositive (pos / L * N, (double) N);
 
         // ---- overdub (writes at the un-manipulated position) --------------
-        if (overdub && ctx.playing && ctx.inL != nullptr && ! stutOn && ! patOn && ! rndOn && phaseDiv == 1 && ! reverse && ! d->isRecording)
+        if (overdub && ctx.playing && ctx.inL != nullptr && ! stutOn && ! patOn && ! rndOn && ! phaseOn && ! reverse && ! d->isRecording)
         {
             const auto wf = (int) wrapPositive (basePos / L * N, (double) N);
             auto* wl = d->buffer.getWritePointer (0);
@@ -382,7 +386,11 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             if (std::abs (diff) > 2.0 + std::abs (inc) * 2.0)
             {
                 xfFrom = expected;
-                xfCount = xfLen;
+                // very short repeats (tone range): shorter crossfade so the waveform stays intact
+                const double perSample = std::abs (inc) / N * L; // loop beats per output sample
+                const int repeatSamples = (repeatBeats > 0.0 && perSample > 0.0) ? (int) (repeatBeats / perSample) : xfLen * 4;
+                xfCur = juce::jlimit (4, xfLen, repeatSamples / 4);
+                xfCount = xfCur;
             }
         }
         prevFrame = frame;
@@ -434,7 +442,7 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             const bool crossesEnd = (inc >= 0.0) ? (xfFrom < frame - N * 0.5 || xfFrom + std::abs (inc) * xfCount >= N)
                                                  : (xfFrom - std::abs (inc) * xfCount < 0.0);
             const float og = crossesEnd ? 0.0f : edgeGain (xfFrom);
-            const float t = 1.0f - (float) xfCount / (float) xfLen;
+            const float t = 1.0f - (float) xfCount / (float) xfCur;
             const float tailGain = (1.0f - t) * og;
             l = l * t + ol * tailGain;
             r = r * t + orr * tailGain;

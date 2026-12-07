@@ -25,6 +25,16 @@ public:
     static const double speedFactors[5];   // PhaseDiv: 1/4 1/2 1 2 4
     static const int gridDivisions[7];     // GRID SIZ: 1 2 4 8 16 32 64 segments per loop
     static const int recBars[6];           // 0 = free length
+    static constexpr float phaseDivOff = 0.05f;   // PHASE / below this = off
+    static constexpr double minRepeatSeconds = 0.001; // shortest repeat (PHASE / 15, stutter end) = 1 kHz tone
+    /** PHASE / 0..15 -> repeat length: exponential from the full region down to minRepeatSeconds */
+    static double phaseDivLength (double regionBeats, float amount, double beatsPerSec) noexcept
+    {
+        const double minLen = beatsPerSec > 0.0 ? minRepeatSeconds * beatsPerSec : regionBeats / 1024.0;
+        if (amount < phaseDivOff || regionBeats <= minLen)
+            return regionBeats;
+        return regionBeats * std::pow (minLen / regionBeats, juce::jlimit (0.0, 1.0, (double) amount / 15.0));
+    }
 
     void prepare (double sampleRate);
     void reset();
@@ -112,7 +122,7 @@ private:
 
     // declick crossfade
     double prevFrame = -1.0, xfFrom = 0.0, prevInc = 0.0;
-    int xfCount = 0;
+    int xfCount = 0, xfCur = 96;
     static constexpr int xfLen = 96;
     const LoopData* prevData = nullptr;
 

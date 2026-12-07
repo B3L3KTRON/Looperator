@@ -43,6 +43,9 @@ Engine::Engine()
     g_in_sendB = &params["in.sendB"];
     g_in_sendC = &params["in.sendC"];
     g_limiter = &params["limiter"];
+    g_comp_on = &params["comp.on"]; g_comp_thr = &params["comp.thr"]; g_comp_ratio = &params["comp.ratio"];
+    g_comp_att = &params["comp.att"]; g_comp_rel = &params["comp.rel"]; g_comp_knee = &params["comp.knee"];
+    g_comp_makeup = &params["comp.makeup"]; g_comp_mix = &params["comp.mix"]; g_comp_hpf = &params["comp.hpf"];
     g_master = &params["master"];
     g_play = &params["play"];
     g_quant = &params["quant"];
@@ -101,12 +104,10 @@ void Engine::defineParams()
         cp.selB    = &params.addContinuous (chId (c, "selB"), "Auswahl Ende " + n, 0.0f, 1.0f, 1.0f);
         cp.rnd     = &params.addToggle (chId (c, "rnd"), U8 ("RND Springen ") + n);
         {
-            // PHASE / (Dschihad "chN_PhaseDiv"): divides the playing region – restarts at its start,
-            // the loop gets smaller and smaller until it buzzes. 0 = off, 15 = region / 16.
-            juce::StringArray divs;
-            for (int k = 0; k <= 15; ++k)
-                divs.add (juce::String (k));
-            cp.phDiv = &params.addChoice (chId (c, "phDiv"), "PHASE / " + n, divs, 0);
+            // PHASE / (Dschihad "chN_PhaseDiv"): shrinks the playing region – restarts at its start,
+            // continuously from the full region (0) down to 1 ms (15): stutter -> buzz -> tone.
+            cp.phDiv = &params.addContinuous (chId (c, "phDiv"), "PHASE / " + n, 0.0f, 15.0f, 0.0f);
+            cp.phDiv->toText = [] (float v) { return v < LoopChannel::phaseDivOff ? juce::String ("0") : juce::String (v, 1); };
             cp.phDiv->oscAliases.add ("/ch" + n + "_PhaseDiv.x");
         }
         {
@@ -187,6 +188,16 @@ void Engine::defineParams()
     params.addAction ("panic", "PANIK").oscAliases.add ("/PANIK.x");
     params.addContinuous ("master", "Master", 0.0f, 1.0f, 0.8f).storedInScene = false;
     params.addToggle ("limiter", "Limiter", true).storedInScene = false;
+    // master bus compressor (live)
+    params.addToggle ("comp.on", "COMP an").storedInScene = false;
+    params.addContinuous ("comp.thr", "COMP Threshold", -40.0f, 0.0f, -10.0f).storedInScene = false;
+    params.addChoice ("comp.ratio", "COMP Ratio", { "1.5:1", "2:1", "4:1", "10:1" }, 1).storedInScene = false;
+    params.addChoice ("comp.att", "COMP Attack", { "0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms" }, 4).storedInScene = false;
+    params.addChoice ("comp.rel", "COMP Release", { "0.1 s", "0.3 s", "0.6 s", "1.2 s", "AUTO" }, 4).storedInScene = false;
+    params.addContinuous ("comp.knee", "COMP Knee", 0.0f, 12.0f, 6.0f).storedInScene = false;
+    params.addContinuous ("comp.makeup", "COMP Makeup", 0.0f, 20.0f, 0.0f).storedInScene = false;
+    params.addContinuous ("comp.mix", "COMP Mix", 0.0f, 1.0f, 1.0f).storedInScene = false;
+    params.addChoice ("comp.hpf", "COMP Sidechain-HPF", { "Aus", "60 Hz", "90 Hz", "150 Hz" }, 2).storedInScene = false;
     params.addToggle ("recOut", "Mitschnitt").storedInScene = false;
     params.addAction ("muteAll", "Alle stumm");
     params.addAction ("tap", "Tap Tempo");
@@ -207,6 +218,7 @@ void Engine::defineParams()
     params.addMomentary ("pad.touch", "PAD berühren");
     params.addToggle ("pad.hold", "PAD Hold").storedInScene = false;
     params.addAction ("pad.reset", U8 ("PAD zurücksetzen"));
+    params.addAction ("drum.dice", U8 ("Drum-Pattern würfeln"));
 
     params.addContinuous ("rdl.fb", "RND Feedback", 0.0f, 0.95f, 0.55f);
     params.addContinuous ("rdl.rand", "RND Zufall", 0.0f, 1.0f, 0.6f);
@@ -243,6 +255,7 @@ void Engine::prepare (double sr, int block)
     bandDelay.prepare (sr);
     reverb.prepare (sr);
     limiter.prepare (sr);
+    compressor.prepare (sr);
     pendingSceneParams.reserve (2048);
 }
 
@@ -415,6 +428,7 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
         randomDelay.reset();
         padDelay.reset();
         bandDelay.reset();
+        compressor.reset();
         reverb.reset();
     }
 
@@ -455,6 +469,19 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     }
 
     // ---- master -------------------------------------------------------------------------
+    {
+        BusCompressor::Settings cs;
+        cs.enabled = g_comp_on->on();
+        cs.thresholdDb = g_comp_thr->get();
+        cs.ratio = BusCompressor::ratios[juce::jlimit (0, 3, g_comp_ratio->getIndex())];
+        cs.attackMs = BusCompressor::attacksMs[juce::jlimit (0, 5, g_comp_att->getIndex())];
+        cs.releaseS = BusCompressor::releasesS[juce::jlimit (0, 4, g_comp_rel->getIndex())];
+        cs.kneeDb = g_comp_knee->get();
+        cs.makeupDb = g_comp_makeup->get();
+        cs.mix = g_comp_mix->get();
+        cs.hpf = BusCompressor::hpfHz[juce::jlimit (0, 3, g_comp_hpf->getIndex())];
+        compressor.process (mixBus.getWritePointer (0), mixBus.getWritePointer (1), n, cs);
+    }
     const float mg = (*g_master).get();
     mixBus.applyGain (0, n, mg * mg * 1.25f);
     limiter.process (mixBus.getWritePointer (0), mixBus.getWritePointer (1), n, (*g_limiter).on());
@@ -948,6 +975,53 @@ void Engine::panic()
     status (U8 ("PANIK: Effekte zurückgesetzt"));
 }
 
+void Engine::randomiseDrums()
+{
+    // groove-aware dice: lane 1 = kick, 2 = clap/snare, 3 = rim/perc, 4 = hat (as in the built-in kit)
+    constexpr int S = DrumSeq::numSteps;
+    float pat[DrumSeq::numVoices][S] {};
+    auto chance = [this] (float p) { return rng.nextFloat() < p; };
+    auto vel = [this] (float lo, float hi) { return lo + rng.nextFloat() * (hi - lo); };
+
+    // kick: always on the one, often on 3, sometimes on 8ths / syncopated 16ths
+    int kicks = 0;
+    for (int s = 0; s < S; ++s)
+    {
+        float p = (s == 0) ? 1.0f : (s == 8 ? 0.65f : (s % 4 == 0 ? 0.35f : (s % 2 == 0 ? 0.22f : 0.1f)));
+        if (chance (p)) { pat[0][s] = s % 4 == 0 ? vel (0.85f, 1.0f) : vel (0.55f, 0.85f); ++kicks; }
+    }
+    if (kicks < 2) pat[0][8] = vel (0.8f, 0.95f);
+
+    // clap/snare: backbeat 2 and 4, rare ghost notes, sometimes a pickup before the 1
+    for (int s = 0; s < S; ++s)
+    {
+        if ((s == 4 || s == 12) && chance (0.88f)) pat[1][s] = vel (0.8f, 1.0f);
+        else if (s == 15 && chance (0.2f))       pat[1][s] = vel (0.4f, 0.6f);
+        else if (chance (0.05f))                 pat[1][s] = vel (0.25f, 0.45f);
+    }
+
+    // rim/perc: sparse syncopation, avoid the backbeat
+    for (int s = 0; s < S; ++s)
+        if (pat[1][s] == 0.0f && chance (s % 2 == 1 ? 0.2f : 0.12f))
+            pat[2][s] = vel (0.4f, 0.85f);
+
+    // hat: pick a feel – straight 8ths, 16ths or offbeats
+    const int feel = rng.nextInt (3);
+    for (int s = 0; s < S; ++s)
+    {
+        float p = feel == 0 ? (s % 2 == 0 ? 0.92f : 0.08f)
+                : feel == 1 ? 0.78f
+                            : (s % 4 == 2 ? 0.95f : 0.07f);
+        if (chance (p))
+            pat[3][s] = (s % 4 == 2 || (feel == 0 && s % 2 == 0)) ? vel (0.65f, 0.95f) : vel (0.3f, 0.6f);
+    }
+
+    for (int v = 0; v < DrumSeq::numVoices; ++v)
+        for (int s = 0; s < S; ++s)
+            params.set (*drums.p.steps[v][s], pat[v][s]);
+    status (U8 ("Drums gewürfelt"));
+}
+
 void Engine::resetPad()
 {
     params.set ("pad.x", 0.7f);
@@ -988,6 +1062,7 @@ void Engine::handleAction (const juce::String& id)
     else if (id == "rec.master") armOrStopRecording (getSelectedChannel(), true);
     else if (id == "panic") panic();
     else if (id == "pad.reset") resetPad();
+    else if (id == "drum.dice") randomiseDrums();
     else if (id == "tap") clock.tap(), params.set ("tempo", (float) clock.getTempo());
     else if (id == "muteAll")
     {
@@ -1193,6 +1268,10 @@ void Engine::initialiseDevices()
     if (! settings["tempo"].isVoid())  params.set ("tempo", (float) settings["tempo"]);
     if (! settings["clock"].isVoid())  params.set ("clock", (float) settings["clock"]);
     if (! settings["master"].isVoid()) params.set ("master", (float) settings["master"]);
+    if (auto* comp = settings["compressor"].getDynamicObject())
+        for (auto& prop : comp->getProperties())
+            if (auto* p = params.find (prop.name.toString()); p != nullptr && p->id.startsWith ("comp."))
+                params.set (*p, (float) prop.value);
 
     if (juce::File root (settings["loopsRoot"].toString()); settings["loopsRoot"].toString().isNotEmpty() && root.isDirectory())
         loopsRoot = root;
@@ -1225,6 +1304,13 @@ void Engine::saveSettings()
     o->setProperty ("tempo", params["tempo"].get());
     o->setProperty ("clock", params["clock"].get());
     o->setProperty ("master", params["master"].get());
+    {
+        auto* comp = new juce::DynamicObject();
+        for (auto& p : params.all())
+            if (p->id.startsWith ("comp."))
+                comp->setProperty (p->id, p->get());
+        o->setProperty ("compressor", juce::var (comp));
+    }
     o->setProperty ("setlist", scenes.file.getFullPathName());
     o->setProperty ("loopsRoot", loopsRoot.getFullPathName());
     juce::Array<juce::var> tp;

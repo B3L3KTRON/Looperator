@@ -22,6 +22,8 @@ float Param::fromNorm (float n) const noexcept
 
 juce::String Param::getText() const
 {
+    if (toText)
+        return toText (get());
     switch (kind)
     {
         case ParamKind::Choice:    return choices[juce::jlimit (0, choices.size() - 1, getIndex())];

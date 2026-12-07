@@ -333,4 +333,128 @@ void MasterLimiter::process (float* l, float* r, int n, bool enabled) noexcept
     grDb = juce::Decibels::gainToDecibels (minGain);
 }
 
+//==============================================================================
+const float BusCompressor::ratios[4]    = { 1.5f, 2.0f, 4.0f, 10.0f };
+const float BusCompressor::attacksMs[6] = { 0.1f, 0.3f, 1.0f, 3.0f, 10.0f, 30.0f };
+const float BusCompressor::releasesS[5] = { 0.1f, 0.3f, 0.6f, 1.2f, -1.0f };
+const float BusCompressor::hpfHz[4]     = { 0.0f, 60.0f, 90.0f, 150.0f };
+
+void BusCompressor::prepare (double sampleRate)
+{
+    sr = sampleRate;
+    reset();
+}
+
+void BusCompressor::reset()
+{
+    env = 0.0f;
+    sustain = 0.0f;
+    for (auto& c : hpfState)
+        c[0] = c[1] = 0.0f;
+    grMeter.store (0.0f);
+    for (auto& h : history)
+        h.store (0.0f);
+}
+
+float BusCompressor::curve (float x, const Settings& s) noexcept
+{
+    // soft-knee gain computer (Giannoulis/Massberg/Reiss)
+    const float T = s.thresholdDb, R = juce::jmax (1.0f, s.ratio), W = juce::jmax (0.0f, s.kneeDb);
+    const float over = x - T;
+    if (2.0f * over < -W)
+        return x;
+    if (W > 0.0f && 2.0f * std::abs (over) <= W)
+    {
+        const float k = over + W * 0.5f;
+        return x + (1.0f / R - 1.0f) * k * k / (2.0f * W);
+    }
+    return T + over / R;
+}
+
+void BusCompressor::process (float* l, float* r, int n, const Settings& s) noexcept
+{
+    const float fs = (float) sr;
+    const float attCoef = std::exp (-1.0f / (juce::jmax (0.05f, s.attackMs) * 0.001f * fs));
+    const float hpCoef = s.hpf > 0.0f ? std::exp (-2.0f * juce::MathConstants<float>::pi * s.hpf / fs) : 0.0f;
+    const float bypassCoef = 1.0f - std::exp (-1.0f / (0.02f * fs));
+    const float sustainCoef = 1.0f - std::exp (-1.0f / (0.8f * fs));
+    const float targetWet = s.enabled ? 1.0f : 0.0f;
+    const float targetMakeup = juce::Decibels::decibelsToGain (s.makeupDb);
+    const bool autoRelease = s.releaseS < 0.0f;
+    const float fixedRelCoef = std::exp (-1.0f / (juce::jmax (0.01f, s.releaseS) * fs));
+
+    if (! s.enabled && wetGain < 1.0e-4f)
+    {
+        wetGain = 0.0f;
+        env = 0.0f;
+        grMeter.store (0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    float minGr = 0.0f, inPeak = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        inPeak = juce::jmax (inPeak, std::abs (l[i]), std::abs (r[i]));
+        // sidechain: high-passed so the kick does not pump the whole mix
+        float sl = l[i], sr2 = r[i];
+        if (hpCoef > 0.0f)
+        {
+            auto hp = [hpCoef] (float x, float* st)
+            {
+                // two cascaded one-pole high-passes (12 dB/oct)
+                st[0] = hpCoef * st[0] + (1.0f - hpCoef) * x;
+                const float y1 = x - st[0];
+                st[1] = hpCoef * st[1] + (1.0f - hpCoef) * y1;
+                return y1 - st[1];
+            };
+            sl = hp (sl, hpfState[0]);
+            sr2 = hp (sr2, hpfState[1]);
+        }
+        const float peak = juce::jmax (std::abs (sl), std::abs (sr2)); // stereo-linked
+        const float xDb = juce::Decibels::gainToDecibels (peak, -120.0f);
+        const float target = curve (xDb, s) - xDb; // <= 0
+
+        if (target < env)
+            env = attCoef * env + (1.0f - attCoef) * target;
+        else
+        {
+            float relCoef = fixedRelCoef;
+            if (autoRelease)
+            {
+                // AUTO: short transients release fast (~100 ms), sustained compression slowly (~1.2 s)
+                const float relS = 0.1f + 1.1f * sustain;
+                relCoef = std::exp (-1.0f / (relS * fs));
+            }
+            env = relCoef * env + (1.0f - relCoef) * target;
+        }
+        sustain += ((env < -1.0f ? 1.0f : 0.0f) - sustain) * sustainCoef;
+
+        wetGain += (targetWet - wetGain) * bypassCoef;
+        makeupLin += (targetMakeup - makeupLin) * bypassCoef;
+        mixS += (s.mix - mixS) * bypassCoef;
+
+        const float g = juce::Decibels::decibelsToGain (env) * makeupLin;
+        const float wetAmt = wetGain * mixS;            // parallel compression + click-free bypass
+        const float k = 1.0f - wetAmt + wetAmt * g;
+        l[i] *= k;
+        r[i] *= k;
+        minGr = juce::jmin (minGr, env * wetGain);
+    }
+    grMeter.store (minGr, std::memory_order_relaxed);
+    inMeter.store (juce::Decibels::gainToDecibels (inPeak, -120.0f), std::memory_order_relaxed);
+
+    // history: one point every ~20 ms
+    historyMin = juce::jmin (historyMin, minGr);
+    historyCounter += n;
+    if (historyCounter >= (int) (0.02 * sr))
+    {
+        historyCounter = 0;
+        const int p = (historyPos.load (std::memory_order_relaxed) + 1) % historySize;
+        history[(size_t) p].store (historyMin, std::memory_order_relaxed);
+        historyPos.store (p, std::memory_order_release);
+        historyMin = 0.0f;
+    }
+}
+
 } // namespace lr
+
