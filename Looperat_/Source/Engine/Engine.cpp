@@ -87,8 +87,7 @@ void Engine::defineParams()
         cp.pan    = &params.addContinuous (chId (c, "pan"), "Pan " + n, -1.0f, 1.0f, 0.0f);
         cp.mute   = &params.addToggle (chId (c, "mute"), "Mute " + n);
         cp.solo   = &params.addToggle (chId (c, "solo"), "Solo " + n);
-        cp.speed  = &params.addChoice (chId (c, "speed"), "PhaseDiv " + n, { "1/4", "1/2", "1x", "2x", "4x" }, 2);
-        cp.speed->oscAliases.add ("/ch" + n + "_PhaseDiv.x");
+        cp.speed  = &params.addChoice (chId (c, "speed"), "Tempo-Teiler " + n, { "1/4", "1/2", "1x", "2x", "4x" }, 2);
         cp.offset = &params.addChoice (chId (c, "offset"), "Offset " + n,
                                        { "Start +0/16", "+1/16", "+2/16", "+3/16", "+4/16", "+5/16", "+6/16", "+7/16",
                                          "+8/16", "+9/16", "+10/16", "+11/16", "+12/16", "+13/16", "+14/16", "+15/16" }, 0);
@@ -98,6 +97,18 @@ void Engine::defineParams()
         cp.pat     = &params.addToggle (chId (c, "pat"), "Pattern " + n);
         cp.patAmt  = &params.addContinuous (chId (c, "patAmt"), "Pattern-Menge " + n, 0.0f, 1.0f, 0.5f);
         cp.patSpeed = &params.addChoice (chId (c, "patSpeed"), "Pattern SPEED " + n, { "1/2", "1", "2" }, 1);
+        cp.selA    = &params.addContinuous (chId (c, "selA"), "Auswahl Start " + n, 0.0f, 1.0f, 0.0f);
+        cp.selB    = &params.addContinuous (chId (c, "selB"), "Auswahl Ende " + n, 0.0f, 1.0f, 1.0f);
+        cp.rnd     = &params.addToggle (chId (c, "rnd"), U8 ("RND Springen ") + n);
+        {
+            // PHASE / (Dschihad "chN_PhaseDiv"): divides the playing region – restarts at its start,
+            // the loop gets smaller and smaller until it buzzes. 0 = off, 15 = region / 16.
+            juce::StringArray divs;
+            for (int k = 0; k <= 15; ++k)
+                divs.add (juce::String (k));
+            cp.phDiv = &params.addChoice (chId (c, "phDiv"), "PHASE / " + n, divs, 0);
+            cp.phDiv->oscAliases.add ("/ch" + n + "_PhaseDiv.x");
+        }
         {
             juce::StringArray sliceNames;
             for (int k = 1; k <= LoopChannel::patternSteps; ++k)
@@ -124,6 +135,7 @@ void Engine::defineParams()
         params.addAction (chId (c, "rec"), "Rec " + n);
         params.addAction (chId (c, "clear"), "Leeren " + n);
         params.addAction (chId (c, "dice"), U8 ("Pattern würfeln ") + n);
+        params.addAction (chId (c, "selAll"), U8 ("Ganzen Loop wählen ") + n);
         params.addAction (chId (c, "half"), U8 ("Länge ÷2 ") + n);
         params.addAction (chId (c, "dbl"), U8 ("Länge ×2 ") + n);
     }
@@ -194,6 +206,7 @@ void Engine::defineParams()
     params.addContinuous ("pad.vol", "PAD Vol", 0.0f, 1.0f, 0.8f);
     params.addMomentary ("pad.touch", "PAD berühren");
     params.addToggle ("pad.hold", "PAD Hold").storedInScene = false;
+    params.addAction ("pad.reset", U8 ("PAD zurücksetzen"));
 
     params.addContinuous ("rdl.fb", "RND Feedback", 0.0f, 0.95f, 0.55f);
     params.addContinuous ("rdl.rand", "RND Zufall", 0.0f, 1.0f, 0.6f);
@@ -395,6 +408,8 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     if (iC > 0.0f)  { sendC.addFrom (0, 0, inL, n, iC);   sendC.addFrom (1, 0, inR, n, iC); }
 
     // ---- FX ---------------------------------------------------------------------------
+    if (padResetRequested.exchange (false))
+        padDelay.reset();
     if (fxResetRequested.exchange (false))
     {
         randomDelay.reset();
@@ -633,6 +648,10 @@ void Engine::clearChannel (int ch)
     auto& c = *channels[(size_t) ch];
     c.active.store (nullptr);
     resetPattern (ch);
+    params.set (*c.p.selA, 0.0f);
+    params.set (*c.p.selB, 1.0f);
+    params.set (*c.p.rnd, 0.0f);
+    params.set (*c.p.phDiv, 0.0f);
     ++loadGeneration[(size_t) ch];
     if (onContentChanged)
         onContentChanged();
@@ -754,6 +773,53 @@ void Engine::newSetlist (const juce::File& f)
         onContentChanged();
 }
 
+juce::File Engine::resolveAudioFile (const juce::String& storedPath)
+{
+    if (storedPath.isEmpty())
+        return {};
+    juce::File direct (juce::File::isAbsolutePath (storedPath) ? storedPath
+                                                              : scenes.file.getParentDirectory().getChildFile (storedPath).getFullPathName());
+    if (direct.existsAsFile())
+        return direct;
+
+    // the old path may come from another Mac (or from Mac OS 9 style "Disk:Folder:file")
+    const auto name = storedPath.fromLastOccurrenceOf ("/", false, false).fromLastOccurrenceOf (":", false, false)
+                                .fromLastOccurrenceOf ("\\", false, false);
+    const auto stem = name.upToLastOccurrenceOf (".", false, false);
+    if (stem.isEmpty())
+        return direct;
+
+    auto matches = [&] (const juce::File& f)
+    {
+        return f.getFileName().equalsIgnoreCase (name)
+            || (f.getFileNameWithoutExtension().equalsIgnoreCase (stem) && formats.findFormatForFileExtension (f.getFileExtension()) != nullptr);
+    };
+    juce::Array<juce::File> roots;
+    if (scenes.file != juce::File())
+        roots.addIfNotAlreadyThere (scenes.file.getParentDirectory());
+    roots.addIfNotAlreadyThere (loopsRoot);
+    roots.addIfNotAlreadyThere (SceneStore::loopsDir());
+    roots.addIfNotAlreadyThere (SceneStore::baseDir());
+    for (auto& root : roots)
+    {
+        if (! root.isDirectory())
+            continue;
+        for (const auto& entry : juce::RangedDirectoryIterator (root, true, "*", juce::File::findFiles))
+            if (matches (entry.getFile()))
+                return entry.getFile();
+    }
+    return direct;
+}
+
+bool Engine::saveSetlistAs (const juce::File& f)
+{
+    const bool ok = scenes.saveAs (f);
+    status (ok ? "Setlist gespeichert: " + f.getFileNameWithoutExtension() : "Konnte nicht speichern: " + f.getFullPathName());
+    if (onContentChanged)
+        onContentChanged();
+    return ok;
+}
+
 bool Engine::openSetlist (const juce::File& f)
 {
     const bool ok = scenes.load (f);
@@ -790,10 +856,11 @@ void Engine::launchScene (int index)
         const auto& df = sc.drums[(size_t) v];
         if (df == drumFiles[(size_t) v])
             continue;
-        if (df.isEmpty() || ! juce::File (df).existsAsFile())
+        const auto dfile = df.isEmpty() ? juce::File() : resolveAudioFile (df);
+        if (! dfile.existsAsFile())
             setBuiltinDrum (v);
         else
-            loadDrumSample (v, juce::File (df));
+            loadDrumSample (v, dfile);
     }
 
     pendingSceneIndex = index;
@@ -810,7 +877,7 @@ void Engine::launchScene (int index)
             chan.pending.store (&clearMarker());
             continue;
         }
-        juce::File f (slot.file);
+        juce::File f = resolveAudioFile (slot.file);
         if (auto* cur = chan.active.load(); cur != nullptr && cur->file == f)
         {
             if (slot.beats > 0.0)
@@ -819,7 +886,7 @@ void Engine::launchScene (int index)
         }
         if (! f.existsAsFile())
         {
-            status ("Fehlt: " + f.getFullPathName());
+            status ("Fehlt: " + slot.file + U8 (" (auch im Loop-Ordner nicht gefunden)"));
             continue;
         }
 
@@ -881,6 +948,17 @@ void Engine::panic()
     status (U8 ("PANIK: Effekte zurückgesetzt"));
 }
 
+void Engine::resetPad()
+{
+    params.set ("pad.x", 0.7f);
+    params.set ("pad.y", 0.5f);
+    params.set ("pad.hold", 0.0f);
+    params.set ("pad.touch", 0.0f);
+    padResetRequested.store (true);
+    padResetCounter.fetch_add (1);
+    status (U8 ("PAD zurückgesetzt"));
+}
+
 void Engine::handleAction (const juce::String& id)
 {
     if (id.startsWith ("ch"))
@@ -896,6 +974,11 @@ void Engine::handleAction (const juce::String& id)
             randomisePattern (ch);
             params.set (*channels[(size_t) ch]->p.pat, 1.0f);
         }
+        else if (what == "selAll")
+        {
+            params.set (*channels[(size_t) ch]->p.selA, 0.0f);
+            params.set (*channels[(size_t) ch]->p.selB, 1.0f);
+        }
         else if (what == "half")  changeLength (ch, 0.5);
         else if (what == "dbl")   changeLength (ch, 2.0);
         return;
@@ -904,6 +987,7 @@ void Engine::handleAction (const juce::String& id)
     if (id == "rec.in")      armOrStopRecording (getSelectedChannel(), false);
     else if (id == "rec.master") armOrStopRecording (getSelectedChannel(), true);
     else if (id == "panic") panic();
+    else if (id == "pad.reset") resetPad();
     else if (id == "tap") clock.tap(), params.set ("tempo", (float) clock.getTempo());
     else if (id == "muteAll")
     {

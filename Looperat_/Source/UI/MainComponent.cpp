@@ -51,14 +51,17 @@ void ClassicWave::paint (juce::Graphics& g)
 
     if (d != nullptr && ! d->peaks.empty())
     {
-        // hot region = the grid segment (GRID SIZ) that is currently playing
+        // orange = selected grid parts (click/drag to choose); during RND/stutter the part that plays
         const float pos = chan.playPosition.load();
-        const double segFrac = 1.0 / LoopChannel::gridDivisions[juce::jlimit (0, 6, chan.p.stutLen->getIndex())];
-        float hotStart = 0.0f, hotEnd = 0.0f;
-        if (pos >= 0.0f)
+        const int grid = LoopChannel::gridDivisions[juce::jlimit (0, 6, chan.p.stutLen->getIndex())];
+        const float sA = std::floor (chan.p.selA->get() * grid + 1.0e-4f) / grid;
+        const float sB = juce::jmax (sA + 1.0f / grid, std::ceil (chan.p.selB->get() * grid - 1.0e-4f) / grid);
+        const bool playingPart = pos >= 0.0f && (chan.p.rnd->on() || chan.p.stut->on() || chan.p.phDiv->getIndex() > 0);
+        float hotStart = sA, hotEnd = juce::jmin (1.0f, sB);
+        if (playingPart)
         {
-            hotStart = (float) (std::floor (pos / segFrac) * segFrac);
-            hotEnd = (float) juce::jmin (1.0, hotStart + segFrac);
+            hotStart = juce::jlimit (0.0f, 1.0f, chan.hotStart.load());
+            hotEnd = juce::jlimit (hotStart, 1.0f, chan.hotEnd.load());
         }
         const float x0 = r.getX() + r.getWidth() * hotStart, x1 = r.getX() + r.getWidth() * hotEnd;
         g.setColour (hot);
@@ -73,6 +76,20 @@ void ClassicWave::paint (juce::Graphics& g)
             const float x = r.getX() + px;
             g.setColour (x >= x0 && x < x1 ? hotWave : coldWave);
             g.drawVerticalLine ((int) x, mid - h, mid + h);
+        }
+        // grid lines
+        if (grid > 1 && r.getWidth() / grid >= 4.0f)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.18f));
+            for (int k = 1; k < grid; ++k)
+                g.drawVerticalLine ((int) (r.getX() + r.getWidth() * k / grid), r.getY(), r.getY() + 5.0f);
+        }
+        if (playingPart)
+        {
+            // keep the chosen selection visible as a frame while RND/stutter jump around inside it
+            g.setColour (hot.darker (0.35f));
+            g.drawRect (juce::Rectangle<float>::leftTopRightBottom (r.getX() + r.getWidth() * sA, r.getY(),
+                                                                   r.getX() + r.getWidth() * juce::jmin (1.0f, sB), r.getBottom()), 1.5f);
         }
         if (chan.p.stut->on())
         {
@@ -89,7 +106,7 @@ void ClassicWave::paint (juce::Graphics& g)
     {
         g.setColour (coldWave.withAlpha (0.55f));
         g.setFont (maxFont (11.0f));
-        g.drawText (engine.isLoading (ch) ? U8 ("lädt …") : U8 ("Loop hierher ziehen · Klick = laden"), r, juce::Justification::centred);
+        g.drawText (engine.isLoading (ch) ? U8 ("lädt …") : U8 ("Loop hierher ziehen · Rechtsklick = Menü"), r, juce::Justification::centred);
     }
 
     if (state != LoopChannel::Idle)
@@ -110,6 +127,55 @@ void ClassicWave::paint (juce::Graphics& g)
 
     g.setColour (dragOver ? ledYellow : boxEdge);
     g.drawRect (r, dragOver ? 2.0f : 1.0f);
+}
+
+int ClassicWave::partAt (float x) const
+{
+    const int grid = LoopChannel::gridDivisions[juce::jlimit (0, 6, engine.getChannel (ch).p.stutLen->getIndex())];
+    return juce::jlimit (0, grid - 1, (int) std::floor (x / juce::jmax (1.0f, (float) getWidth()) * grid));
+}
+
+void ClassicWave::selectParts (int a, int b)
+{
+    auto& p = engine.getChannel (ch).p;
+    const int grid = LoopChannel::gridDivisions[juce::jlimit (0, 6, p.stutLen->getIndex())];
+    const int lo = juce::jmin (a, b), hi = juce::jmax (a, b);
+    engine.params.set (*p.selA, (float) lo / grid);
+    engine.params.set (*p.selB, (float) (hi + 1) / grid);
+    repaint();
+}
+
+void ClassicWave::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+    {
+        WaveView::mouseDown (e); // menu: load / save / length …
+        return;
+    }
+    if (onInteraction)
+        onInteraction();
+    if (engine.getLoop (ch) == nullptr)
+    {
+        dragAnchor = -1;         // empty channel: just select it (loading = drag & drop or right-click)
+        return;
+    }
+    dragAnchor = partAt ((float) e.x);
+    selectParts (dragAnchor, dragAnchor);
+}
+
+void ClassicWave::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragAnchor >= 0 && ! e.mods.isPopupMenu())
+        selectParts (dragAnchor, partAt ((float) e.x));
+}
+
+void ClassicWave::mouseDoubleClick (const juce::MouseEvent&)
+{
+    auto& p = engine.getChannel (ch).p;
+    engine.params.set (*p.selA, 0.0f);
+    engine.params.set (*p.selB, 1.0f);
+    dragAnchor = -1;
+    repaint();
 }
 
 //==============================================================================
@@ -150,6 +216,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
       syncBtn (h, p ("sync"), IconButton::Move),
       revBtn (h, p ("rev"), IconButton::Reverse),
       dubBtn (h, p ("dub"), IconButton::Hand),
+      rndBtn (h, p ("rnd"), IconButton::Dice),
       clear (h, p ("clear"), IconButton::Cross),
       pat (h, p ("pat"), IconButton::Box),
       speed (h, p ("speed")),
@@ -157,7 +224,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
       fltMode (h, p ("fltMode")),
       drive (h, p ("drive")),
       crush (h, p ("crush")),
-      phase (h, p ("offset"), false),
+      phase (h, p ("phDiv"), false),
       offset (h, p ("offset")),
       vol (h, p ("vol"), true),
       meter (&h.engine.getChannel (channel).meter),
@@ -230,6 +297,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
     syncBtn.setTooltip (U8 ("SYNC: phasenstarr zur Master-Phase (aus = frei laufender Diskplayer)"));
     revBtn.setTooltip ("Reverse");
     dubBtn.setTooltip (U8 ("Overdub: Eingang in den laufenden Loop mischen"));
+    rndBtn.setTooltip (U8 ("RND: springt bei jedem Grid-Schritt zufällig zwischen den Grid-Teilen der Auswahl (Vocal-Cuts)"));
     editPattern.setTooltip (U8 ("Pattern-Editor: Slices zeichnen (CYCLE, SPEED, würfeln)"));
     editPattern.onClick = [this]
     {
@@ -242,9 +310,11 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
     pat.setTooltip ("Rasta-Pattern an/aus (CYCLE)");
     grid.setTooltip (U8 ("grid: aktuelles Grid-Segment halten (Stutter), solange gedrückt"));
     gridSize.setTooltip (U8 ("GRID SIZ: Loop in N Segmente teilen (grid hält das laufende Segment)"));
-    speed.setTooltip (U8 ("PhaseDiv: Geschwindigkeit relativ zur Master-Phase"));
+    speed.setTooltip (U8 ("Tempo-Teiler: Geschwindigkeit relativ zur Master-Phase"));
     recLen.setTooltip (U8 ("Aufnahmelänge in Takten"));
-    phase.setTooltip (U8 ("PHASE: Startversatz in 16teln"));
+    phase.setTooltip (U8 ("PHASE /: macht den orangen Bereich immer kleiner (startet stets von vorne) – 0 = aus, 15 = drrrr. Ideal für einen Drehknopf."));
+    phase.setValueReadout (true);
+    offset.setTooltip (U8 ("Startversatz in 16teln"));
     sCut.setTooltip ("Filter Cutoff"); sRes.setTooltip ("Filter Resonanz");
     sRnd.setTooltip ("Send Random Delay"); sBand.setTooltip ("Send Band Delay"); sHall.setTooltip ("Send Hall");
     vol.setTooltip ("Volume Kanal " + juce::String (ch + 1));
@@ -254,7 +324,7 @@ ClassicStrip::ClassicStrip (BindingHub& h, int channel, LoopIndex& idx)
 
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &star, &fileMenu, &rec, &half, &dbl, &beats, &gridSize, &grid, &lenInfo, &pos, &pan,
-             &syncBtn, &revBtn, &dubBtn, &wave, &editPattern, &clear, &pat, &speed, &recLen, &fltMode, &drive, &crush,
+             &syncBtn, &revBtn, &dubBtn, &rndBtn, &wave, &editPattern, &clear, &pat, &speed, &recLen, &fltMode, &drive, &crush,
              &phase, &offset, &vol, &meter, &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &solo })
         addAndMakeVisible (c);
 }
@@ -311,9 +381,10 @@ void ClassicStrip::resized()
     pos.setBounds (568, 3, 58, 18);
     pan.setBounds (630, 3, 56, 18);
 
-    syncBtn.setBounds (3, 24, 20, 20);
-    revBtn.setBounds (3, 47, 20, 20);
-    dubBtn.setBounds (3, 70, 20, 20);
+    syncBtn.setBounds (3, 24, 20, 19);
+    revBtn.setBounds (3, 45, 20, 19);
+    dubBtn.setBounds (3, 66, 20, 19);
+    rndBtn.setBounds (3, 87, 20, 19);
     wave.setBounds (26, 24, 478, 82);
 
     editPattern.setBounds (3, 109, 20, 18);
@@ -747,6 +818,7 @@ PatternEditor::PatternEditor (BindingHub& h, int channel)
       cycle (h, h.engine.params["ch" + juce::String (channel + 1) + ".pat"], "CYCLE"),
       dice (h, h.engine.params["ch" + juce::String (channel + 1) + ".dice"], U8 ("würfeln")),
       speed (h, h.engine.params["ch" + juce::String (channel + 1) + ".patSpeed"]),
+      rnd (h, h.engine.params["ch" + juce::String (channel + 1) + ".rnd"], "RND"),
       amount (h, h.engine.params["ch" + juce::String (channel + 1) + ".patAmt"])
 {
     linear.onClick = [this] { hub.engine.resetPattern (ch); };
@@ -756,9 +828,10 @@ PatternEditor::PatternEditor (BindingHub& h, int channel)
             hub.engine.params.set (p ("s" + juce::String (i + 1)), (float) (LoopChannel::patternSteps - 1 - i));
     };
     cycle.setTooltip ("CYCLE: Pattern an/aus");
+    rnd.setTooltip (U8 ("RND: Grid-Teile springen zufällig hin und her (hat Vorrang vor CYCLE)"));
     speed.setTooltip (U8 ("SPEED: Schrittlänge ½ / 1 / 2"));
     amount.setTooltip (U8 ("Menge für würfeln (0 = linear, 1 = komplett zufällig)"));
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &cycle, &dice, &speed, &amount, &linear, &reverse })
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &cycle, &rnd, &dice, &speed, &amount, &linear, &reverse })
         addAndMakeVisible (c);
     startTimerHz (30);
 }
@@ -767,7 +840,8 @@ void PatternEditor::resized()
 {
     auto r = getLocalBounds().reduced (10).removeFromTop (20);
     r.removeFromLeft (90);
-    cycle.setBounds (r.removeFromLeft (56)); r.removeFromLeft (8);
+    cycle.setBounds (r.removeFromLeft (56)); r.removeFromLeft (4);
+    rnd.setBounds (r.removeFromLeft (44)); r.removeFromLeft (8);
     speed.setBounds (r.removeFromLeft (56)); r.removeFromLeft (8);
     dice.setBounds (r.removeFromLeft (64)); r.removeFromLeft (4);
     amount.setBounds (r.removeFromLeft (52)); r.removeFromLeft (8);
@@ -921,6 +995,14 @@ void DelayPad::mouseUp (const juce::MouseEvent&)
 
 void DelayPad::tick()
 {
+    const int rc = hub.engine.padResetCounter.load();
+    if (rc != shownReset)
+    {
+        shownReset = rc;
+        strokes.clear();
+        wasActive = false;
+        repaint();
+    }
     // trail is drawn from the parameters, so MIDI/OSC gestures draw too
     const float x = hub.engine.params["pad.x"].get(), y = hub.engine.params["pad.y"].get();
     const bool active = hub.engine.params["pad.touch"].on() || hub.engine.params["pad.hold"].on();
@@ -995,6 +1077,7 @@ MainComponent::MainComponent (Engine& e)
       padTime (hub, e.params["pad.time"], 8), pad (hub),
       padDel (hub, e.params["pad.time"]), padFeed (hub, e.params["pad.y"]), padPan (hub, e.params["pad.pan"]),
       padCut (hub, e.params["pad.x"]), padVol (hub, e.params["pad.vol"]), padHold (hub, e.params["pad.hold"], "HOLD"),
+      padClr (hub, e.params["pad.reset"], "CLR"),
       inMon (hub, e.params["in.mon"]), inA (hub, e.params["in.sendA"]), inB (hub, e.params["in.sendB"]), inC (hub, e.params["in.sendC"]),
       declick (hub, e.params["declick"], "DECLICK")
 {
@@ -1139,15 +1222,25 @@ MainComponent::MainComponent (Engine& e)
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) engine.openSetlist (fc.getResult()); });
     };
+    saveSet.onClick = [this]
+    {
+        auto start = engine.scenes.file != juce::File() ? engine.scenes.file : SceneStore::setsDir().getChildFile ("Mastercomp.json");
+        chooser = std::make_unique<juce::FileChooser> ("Setlist speichern unter (write mastercomp)", start, "*.json");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc) { if (fc.getResult() != juce::File()) engine.saveSetlistAs (fc.getResult().withFileExtension ("json")); });
+    };
+    newSet.setTooltip ("Neue, leere Setlist (Sammlung von Kompositionen)");
+    openSet.setTooltip (U8 ("read mastercomp: Setlist mit allen Kompositionen öffnen – fehlende Loops werden im Loop-Ordner gesucht"));
+    saveSet.setTooltip ("write mastercomp: alle Kompositionen in eine Datei sichern");
     for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &sceneMenu, &sceneIndex, &store, &overwrite, &loadAll, &prev, &next, &newSet, &openSet, &delScene })
+             &sceneMenu, &sceneIndex, &store, &overwrite, &loadAll, &prev, &next, &newSet, &openSet, &saveSet, &delScene })
         addAndMakeVisible (c);
 
     // ---- delay / fx panels -------------------------------------------------
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &bdlTime, &bdlFreq, &bdlFb, &bdlRet, &rdlFb, &rdlRand, &rdlRet, &rdlFreeze, &rdlNoTrip,
              &revSize, &revDamp, &revRet, &inMon, &inA, &inB, &inC,
-             &padTime, &pad, &padDel, &padFeed, &padPan, &padCut, &padVol, &padHold })
+             &padTime, &pad, &padDel, &padFeed, &padPan, &padCut, &padVol, &padHold, &padClr })
         addAndMakeVisible (c);
 
     // ---- system panel ------------------------------------------------------
@@ -1384,8 +1477,9 @@ void MainComponent::resized()
     loadAll.setBounds (326, 898, 90, 20);
     prev.setBounds (420, 898, 44, 20);
     next.setBounds (466, 898, 44, 20);
-    newSet.setBounds (326, 956, 60, 18);
-    openSet.setBounds (390, 956, 70, 18);
+    newSet.setBounds (326, 956, 44, 18);
+    openSet.setBounds (374, 956, 56, 18);
+    saveSet.setBounds (434, 956, 78, 18);
 
     // delay panel (524,790)
     bdlTime.setBounds (532, 810, 186, 38);
@@ -1399,7 +1493,8 @@ void MainComponent::resized()
     rdlNoTrip.setBounds (606, 948, 108, 18);
 
     // delay pad panel (740,790,300,200)
-    padTime.setBounds (748, 798, 284, 18);
+    padTime.setBounds (748, 798, 206, 18);
+    padClr.setBounds (962, 798, 70, 18);
     pad.setBounds (748, 822, 206, 160);
     padDel.setBounds (962, 836, 70, 18);
     padFeed.setBounds (962, 868, 70, 18);

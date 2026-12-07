@@ -17,6 +17,13 @@ class ClassicWave : public WaveView
 public:
     ClassicWave (Engine& e, int ch) : WaveView (e, ch) {}
     void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+private:
+    int partAt (float x) const;
+    void selectParts (int a, int b);
+    int dragAnchor = -1;
 };
 
 /** Small black/white bar showing the play position (top row of each strip). */
@@ -63,7 +70,7 @@ private:
     MaxButton grid;
     PosBar pos;
     NumBox pan;
-    IconButton syncBtn, revBtn, dubBtn;
+    IconButton syncBtn, revBtn, dubBtn, rndBtn;
     PlainIcon editPattern { IconButton::Pencil };
     IconButton clear, pat;
     NumBox speed, recLen;
@@ -209,7 +216,7 @@ private:
     Param& p (const juce::String& n) const { return hub.engine.params["ch" + juce::String (ch + 1) + "." + n]; }
     BindingHub& hub;
     const int ch;
-    MaxButton cycle, dice;
+    MaxButton cycle, dice, rnd;
     UMenu speed;
     NumBox amount;
     PlainButton linear { "linear" }, reverse { U8 ("rückwärts") };
@@ -229,11 +236,13 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override { strokes.clear(); repaint(); }
     void tick();
+    void clearTrail() { strokes.clear(); repaint(); }
 private:
     void set (juce::Point<float>);
     BindingHub& hub;
     std::vector<std::vector<juce::Point<float>>> strokes; // normalised 0..1
     float lastX = -1, lastY = -1;
+    int shownReset = 0;
     bool wasActive = false, mouseActive = false;
 };
 
@@ -299,7 +308,7 @@ private:
     FreeMenu sceneMenu;
     InfoBox sceneIndex;
     PlainButton store { "store" }, overwrite { U8 ("überschr.") }, loadAll { "LOAD ALL", true },
-                prev { U8 ("◀") }, next { U8 ("▶") }, newSet { "neu" }, openSet { U8 ("öffnen") }, delScene { U8 ("löschen") };
+                prev { U8 ("◀") }, next { U8 ("▶") }, newSet { "neu" }, openSet { U8 ("öffnen") }, saveSet { "sichern als" }, delScene { U8 ("löschen") };
     int pickedScene = -1;
 
     // delay panel
@@ -311,7 +320,7 @@ private:
     ChoiceGrid padTime;
     DelayPad pad;
     NumBox padDel, padFeed, padPan, padCut, padVol;
-    MaxButton padHold;
+    MaxButton padHold, padClr;
 
     // hall / input panel
     NumBox revSize, revDamp, revRet, inMon, inA, inB, inC;

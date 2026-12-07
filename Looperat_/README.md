@@ -66,7 +66,7 @@ abgespielt (Repitch) und bleibt dabei immer exakt auf dem Takt.
 - **Wellenform:** Das gerade spielende Grid-Segment ist rot/gelb, der Rest braun/weiß.
   Loops lassen sich direkt aus dem Finder auf die Wellenform ziehen.
 - **Linke Iconspalte:** ⤧ SYNC · ⟵ Reverse · ✋ Overdub.
-- **Fußzeile:** ✎ Pattern-Editor · ✕ leeren · □ Pattern an · PhaseDiv · Rec-Länge · lowpass-Menü · CL (Drive) · BIT (Crush) · PHASE / (Startversatz).
+- **Fußzeile:** ✎ Pattern-Editor · ✕ leeren · □ Pattern an · PhaseDiv · Rec-Länge · lowpass-Menü · CL (Drive) · BIT (Crush) · PHASE / (Loop verkleinern, 0–15) · Startversatz.
 - **Pattern-Editor (✎):** 32 gelbe Balken, jeder Balken ist ein Schritt. Die Höhe bestimmt, welches der 32 Loop-Stücke auf diesem Schritt spielt.
   Wer hineinzeichnet, schaltet das Pattern ein. CYCLE schaltet es an und aus, SPEED setzt die Schrittlänge (½ / 1 / 2).
   „würfeln“ erzeugt ein Zufalls-Pattern, die Zahl daneben bestimmt, wie stark. „linear“ setzt zurück, „rückwärts“ spielt den Loop in Stücken rückwärts.
@@ -166,7 +166,7 @@ Schicken zwei Elemente dasselbe, warnt der Assistent.
 | Fader F1–F8 | Lautstärke Kanal 1–8 |
 | Fader F9 | Friction (Bandbremse; ganz unten = aus) |
 | Regler-Reihe 1 (C10–C17) | Filter-Cutoff Kanal 1–8 |
-| Regler-Reihe 2 (C18–C25) | Crush Kanal 1–8 |
+| Regler-Reihe 2 (C18–C25) | PHASE / Kanal 1–8 (Loop verkleinern bis „drrrr“) |
 | Regler-Reihe 3 (C26–C33) | Random-Delay-Send Kanal 1–8 |
 | Tasten B34–B41 | Mute Kanal 1–8 |
 | Tasten B42–B47 | Play/Stop · PANIK · Szene zurück · Szene vor · RND Freeze · All Mute |
@@ -247,3 +247,11 @@ offenlegen oder die kommerziellen Lizenzen erwerben.
 
 „!DSCHIHAD“ ist ein Werk von Sascha Ring (Apparat). Looperat ist ein unabhängiger Neubau
 und enthält keinen Code aus dem Original-Patch.
+
+## Neu in dieser Version
+
+- **Wellenform = Grid-Auswahl:** Klick wählt einen Grid-Teil, Ziehen mehrere, Doppelklick den ganzen Loop. Nur der orange Bereich läuft – im Takt. Laden nur noch per Drag & Drop oder Rechtsklick.
+- **PHASE /** (wie im Original): macht den orangen Bereich 1/2 … 1/16 so lang, startet dabei immer von vorne – bis es brummt. Liegt beim UC-33 auf Regler-Reihe 2.
+- **grid (Stutter):** startet am Anfang des aktuellen Grid-Teils, spielt ihn zweimal und halbiert dann die Länge bei jeder Wiederholung bis „drrrr“.
+- **RND (Würfel-Symbol im Kanal, auch im Pattern-Editor):** springt bei jedem Grid-Schritt zufällig zwischen den Teilen der Auswahl – Vocal-Cuts.
+- **Delay-Pad CLR:** löscht Zeichnung, setzt X/Y zurück und stoppt die Echos.

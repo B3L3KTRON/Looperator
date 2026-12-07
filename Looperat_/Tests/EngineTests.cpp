@@ -1,3 +1,4 @@
+#include <set>
 // Headless tests: render the engine offline and check timing, DSP and control logic.
 #include "Engine/Engine.h"
 #include <juce_events/juce_events.h>
@@ -46,6 +47,9 @@ struct Renderer
         e.runHousekeeping();
     }
 
+    /** steady level of a click (skips the first samples, where the crossfade ramps in) */
+    float level (int onset) const { return out.getMagnitude (0, onset + 90, 50); }
+
     bool finite() const
     {
         for (int c = 0; c < 2; ++c)
@@ -93,6 +97,39 @@ static std::unique_ptr<LoopData> makeClickLoop (double beats, double bpm, float 
     d->sampleRate = SR;
     d->name = "click";
     return d;
+}
+
+/** n-beat loop, one click per beat; each beat has its own level so tests can tell the parts apart. */
+static std::unique_ptr<LoopData> makeStepLoop (int beats, double bpm)
+{
+    auto d = std::make_unique<LoopData>();
+    const int beatLen = (int) std::round (60.0 / bpm * SR);
+    d->buffer.setSize (2, beatLen * beats);
+    d->buffer.clear();
+    for (int b = 0; b < beats; ++b)
+        for (int i = 0; i < 200; ++i)
+            for (int c = 0; c < 2; ++c)
+                d->buffer.setSample (c, b * beatLen + i, 0.25f + 0.15f * b);
+    d->numFrames = beatLen * beats;
+    d->numBeats = beats;
+    d->sampleRate = SR;
+    d->name = "steps";
+    return d;
+}
+
+/** plays 2.5 s of a 4-beat step loop and returns the click level of each part (index = part) */
+template <typename R>
+static std::vector<float> referenceLevels (R& r)
+{
+    const int s0 = r.out.getNumSamples();
+    r.render (2.5);
+    std::vector<float> lv (4, -1.0f);
+    for (auto o : r.onsets (s0, r.out.getNumSamples()))
+        lv[(size_t) ((int) std::lround (o / SR * 2.0) % 4)] = r.level (o);
+    for (auto v : lv)
+        if (v < 0.0f)
+            return {};
+    return lv;
 }
 
 static void resetEngine (Engine& e)
@@ -183,20 +220,185 @@ int main()
         CHECK (ok, "Klickabstand 1 s statt 0,5 s");
     }
 
-    std::cout << "\n[6] Stutter 1/4 Beat\n";
+    std::cout << "\n[6] Stutter-Roll: Grid-Teil wiederholen, immer schneller\n";
     resetEngine (e);
-    e.setLoop (0, makeClickLoop (2.0, 120.0));
+    e.setLoop (0, makeStepLoop (4, 120.0)); // 4 beats, 1 click per beat
+    e.params.set ("ch1.stutLen", 2.0f);     // GRID 4 -> 1 part = 1 beat = 500 ms
     e.params.set ("play", 1.0f);
     {
         Renderer r (e);
         r.render (0.01);
-        e.params.set ("ch1.stutLen", 3.0f); // GRID SIZ 8 -> 2-beat loop / 8 = 1/4 beat
         e.params.set ("ch1.stut", 1.0f);
-        r.render (2.0);
+        r.render (1.6);
         auto on = r.onsets (0, r.out.getNumSamples());
-        // a click every 1/4 beat = 125 ms -> ~16 in 2 s, but onset detector needs 2000 quiet samples (41 ms) -> ok
-        CHECK (on.size() >= 14, "Stutter wiederholt den Anfang: " + std::to_string (on.size()) + " Klicks in 2 s");
+        std::vector<double> iv;
+        for (size_t k = 1; k < on.size(); ++k)
+            iv.push_back ((on[k] - on[k - 1]) / SR);
+        auto near = [] (double a, double b) { return std::abs (a - b) < 0.02; };
+        // engage at 10 ms: the part plays twice in full (until 1.01 s), then the length halves each repeat
+        CHECK (on.size() >= 4 && near (on[0] / SR, 0.51) && near (iv[0], 0.5) && near (iv[1], 0.25) && near (iv[2], 0.125),
+               "Abstände 500/500/250/125 ms (startet am Grid-Teil und beschleunigt)");
+        std::vector<float> pk;
+        for (auto o : on) pk.push_back (r.level (o));
+        bool sameStart = ! pk.empty();
+        for (auto v : pk) sameStart = sameStart && std::abs (v - pk[0]) < 0.05f;
+        CHECK (sameStart, "jede Wiederholung startet am Anfang desselben Grid-Teils");
+        const int s0 = r.out.getNumSamples();
+        r.render (1.0);
+        CHECK (r.out.getRMSLevel (0, s0, r.out.getNumSamples() - s0) > 0.02f, "gehaltener Stutter brummt weiter (drrrr)");
+        CHECK (e.getChannel (0).hotEnd.load() - e.getChannel (0).hotStart.load() < 0.02f, "Stutter-Länge ist auf wenige ms geschrumpft");
         e.params.set ("ch1.stut", 0.0f);
+        CHECK (r.finite(), "Stutter: keine NaN");
+    }
+
+    std::cout << "\n[6b] Grid-Auswahl in der Wellenform\n";
+    resetEngine (e);
+    e.setLoop (0, makeStepLoop (4, 120.0));
+    e.params.set ("ch1.stutLen", 2.0f); // GRID 4
+    e.params.set ("play", 1.0f);
+    {
+        Renderer r (e);
+        auto beatPeak = referenceLevels (r);
+        CHECK (beatPeak.size() == 4, "ohne Auswahl laufen alle 4 Teile");
+        e.params.set ("ch1.selA", 0.5f);  // only part 3
+        e.params.set ("ch1.selB", 0.75f);
+        const int s0 = r.out.getNumSamples();
+        r.render (2.0);
+        auto on2 = r.onsets (s0, r.out.getNumSamples());
+        bool allPart3 = on2.size() >= 3 && beatPeak.size() == 4;
+        bool inTime = true;
+        for (auto o : on2)
+        {
+            allPart3 = allPart3 && std::abs (r.level (o) - beatPeak[2]) < 0.03f;
+            const double beat = o / SR * 2.0;
+            inTime = inTime && std::abs (beat - std::round (beat)) < 0.02;
+        }
+        CHECK (allPart3, "nur der gewählte Teil 3 läuft (" + std::to_string (on2.size()) + " Klicks)");
+        CHECK (inTime, "Auswahl bleibt im Takt");
+        e.params.set ("ch1.selA", 0.25f); // parts 2..3 (drag)
+        e.params.set ("ch1.selB", 0.75f);
+        const int s1 = r.out.getNumSamples();
+        r.render (2.0);
+        auto on3 = r.onsets (s1, r.out.getNumSamples());
+        bool seen2 = false, seen3 = false, other = false;
+        for (auto o : on3)
+        {
+            auto v = r.level (o);
+            if (std::abs (v - beatPeak[1]) < 0.03f) seen2 = true;
+            else if (std::abs (v - beatPeak[2]) < 0.03f) seen3 = true;
+            else other = true;
+        }
+        CHECK (seen2 && seen3 && ! other, "gezogene Auswahl 2–3 läuft im Wechsel");
+    }
+
+    std::cout << "\n[6d] PHASE / verkleinert den Loop\n";
+    resetEngine (e);
+    e.setLoop (0, makeStepLoop (4, 120.0));
+    e.params.set ("ch1.stutLen", 2.0f); // GRID 4
+    e.params.set ("play", 1.0f);
+    {
+        Renderer r (e);
+        auto beatPeak = referenceLevels (r); // ends at 2.5 s
+        e.params.set ("ch1.selA", 0.5f);     // part 3 = 1 beat
+        e.params.set ("ch1.selB", 0.75f);
+        e.params.set ("ch1.phDiv", 1.0f);    // "1" -> region / 2 = 1/2 beat = 250 ms
+        r.render (0.5);
+        const int s0 = r.out.getNumSamples();
+        r.render (2.0);
+        auto on = r.onsets (s0, r.out.getNumSamples());
+        bool every250 = on.size() >= 7, allPart3 = beatPeak.size() == 4;
+        for (size_t k = 1; k < on.size(); ++k)
+            every250 = every250 && std::abs ((on[k] - on[k - 1]) / SR - 0.25) < 0.01;
+        for (auto o : on)
+            allPart3 = allPart3 && std::abs (r.level (o) - beatPeak[2]) < 0.03f;
+        CHECK (every250 && allPart3, "PHASE / 1: Teil 3 startet alle 250 ms von vorne (" + std::to_string (on.size()) + " Klicks)");
+        CHECK (std::abs (e.getChannel (0).hotEnd.load() - e.getChannel (0).hotStart.load() - 0.125f) < 0.001f, "oranger Bereich zeigt die verkleinerte Länge");
+        e.params.set ("ch1.phDiv", 15.0f); // region / 16 = 31 ms -> buzz
+        r.render (0.3);
+        const int s1 = r.out.getNumSamples();
+        r.render (1.0);
+        CHECK (r.out.getRMSLevel (0, s1, r.out.getNumSamples() - s1) > 0.02f && r.finite(), "PHASE / 15 brummt (drrrr)");
+        CHECK (e.params.find ("ch1.phDiv")->oscAliases.contains ("/ch1_PhaseDiv.x"), "OSC /ch1_PhaseDiv.x steuert PHASE /");
+    }
+
+    std::cout << "\n[6e] Kompositionen: verschobene Loops wiederfinden\n";
+    resetEngine (e);
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("looperat-test-set");
+        dir.deleteRecursively();
+        dir.getChildFile ("Loops/sub").createDirectory();
+        auto loop = makeStepLoop (4, 120.0);
+        auto wav = dir.getChildFile ("Loops/sub/debu_beat_32_71.wav");
+        CHECK (loop->saveToWav (wav), "Test-Loop geschrieben");
+        auto oldSet = e.scenes.file;
+        e.saveSetlistAs (dir.getChildFile ("Mastercomp.json"));
+        auto f1 = e.resolveAudioFile ("/Volumes/AlteFestplatte/Dschihad/debu_beat_32_71.aif");
+        CHECK (f1 == wav, "alter Pfad (anderer Mac, .aif) findet die .wav im Setlist-Ordner");
+        auto f2 = e.resolveAudioFile ("Macintosh HD:Loops:debu_beat_32_71.wav");
+        CHECK (f2 == wav, "Mac-OS-9-Pfad mit Doppelpunkten wird aufgelöst");
+        CHECK (e.resolveAudioFile (wav.getFullPathName()) == wav, "vorhandener Pfad bleibt");
+        Scene sc;
+        sc.name = "debu_142,8";
+        sc.slots[0].file = "/alt/debu_beat_32_71.aif";
+        e.scenes.scenes.push_back (sc);
+        e.params.set ("play", 1.0f);
+        e.launchScene ((int) e.scenes.scenes.size() - 1);
+        const int want = (int) e.scenes.scenes.size() - 1;
+        for (int k = 0; k < 400 && e.scenes.current != want; ++k)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            float silence[BS] = {};
+            float* o[2] = { silence, silence };
+            const float* in[2] = { silence, silence };
+            e.processBlock (in, 2, o, 2, BS);
+            e.runHousekeeping();
+        }
+        CHECK (e.getLoop (0) != nullptr && e.getLoop (0)->file == wav, "Komposition lädt den verschobenen Loop in Kanal 1");
+        e.scenes.scenes.clear();
+        e.scenes.file = oldSet;
+        dir.deleteRecursively();
+    }
+
+    std::cout << "\n[6c] RND: Grid-Teile springen zufällig\n";
+    resetEngine (e);
+    e.setLoop (0, makeStepLoop (4, 120.0));
+    e.params.set ("ch1.stutLen", 2.0f);
+    e.params.set ("play", 1.0f);
+    {
+        Renderer r (e);
+        auto beatPeak = referenceLevels (r);
+        CHECK (beatPeak.size() == 4, "Referenz: 4 Teile");
+        e.params.set ("ch1.rnd", 1.0f);
+        const int s0 = r.out.getNumSamples();
+        r.render (8.0);
+        auto on2 = r.onsets (s0, r.out.getNumSamples());
+        std::vector<int> seq;
+        for (auto o : on2)
+        {
+            auto v = r.level (o);
+            int best = 0;
+            for (int k = 1; k < (int) beatPeak.size(); ++k)
+                if (std::abs (v - beatPeak[(size_t) k]) < std::abs (v - beatPeak[(size_t) best])) best = k;
+            seq.push_back (best);
+        }
+        int jumps = 0;
+        std::set<int> used (seq.begin(), seq.end());
+        for (size_t k = 1; k < seq.size(); ++k)
+            if (seq[k] != (seq[k - 1] + 1) % 4) ++jumps;
+        CHECK (seq.size() >= 14, "ein Teil pro Grid-Schritt (" + std::to_string (seq.size()) + ")");
+        CHECK (jumps >= 5 && used.size() >= 3, "springt hin und her (" + std::to_string (jumps) + " Sprünge, " + std::to_string (used.size()) + " Teile)");
+        e.params.set ("ch1.selA", 0.0f);
+        e.params.set ("ch1.selB", 0.5f);
+        const int s1 = r.out.getNumSamples();
+        r.render (4.0);
+        bool inside = true;
+        for (auto o : r.onsets (s1, r.out.getNumSamples()))
+        {
+            auto v = r.level (o);
+            inside = inside && (std::abs (v - beatPeak[0]) < 0.03f || std::abs (v - beatPeak[1]) < 0.03f);
+        }
+        CHECK (inside, "RND bleibt innerhalb der Auswahl");
+        e.params.set ("ch1.rnd", 0.0f);
     }
 
     std::cout << "\n[7] Live-Aufnahme 1 Takt\n";
@@ -339,6 +541,14 @@ int main()
         r.render (1.0);
         CHECK (r.out.getMagnitude (0, s0, r.out.getNumSamples() - s0) > 0.05f, "nach dem Loslassen klingen Echos nach");
         CHECK (r.finite(), "Pad: keine NaN");
+        const int before = e.padResetCounter.load();
+        e.params.set ("pad.x", 0.2f);
+        e.resetPad();
+        r.render (0.05);
+        const int s1 = r.out.getNumSamples();
+        r.render (0.5);
+        CHECK (r.out.getMagnitude (0, s1, r.out.getNumSamples() - s1) < 1.0e-4f, "CLR: Echos sofort weg");
+        CHECK (e.params["pad.x"].get() == 0.7f && e.padResetCounter.load() == before + 1, "CLR: X/Y zurück, Spur wird gelöscht");
     }
 
     std::cout << "\n[9d] Rückkopplungen bleiben stabil (kein Aufschaukeln)\n";

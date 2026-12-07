@@ -16,7 +16,7 @@ std::vector<ControllerWizard::Step> ControllerWizard::uc33Layout()
     for (int i = 0; i < 8; ++i)
         s.push_back ({ Kind::Knob, i, "Regler C" + juce::String (10 + i), ch (i, "fltX"), "Filter (Cutoff) Kanal " + juce::String (i + 1) });
     for (int i = 0; i < 8; ++i)
-        s.push_back ({ Kind::Knob, 8 + i, "Regler C" + juce::String (18 + i), ch (i, "crush"), "Crush Kanal " + juce::String (i + 1) });
+        s.push_back ({ Kind::Knob, 8 + i, "Regler C" + juce::String (18 + i), ch (i, "phDiv"), "PHASE / (Loop verkleinern) Kanal " + juce::String (i + 1) });
     for (int i = 0; i < 8; ++i)
         s.push_back ({ Kind::Knob, 16 + i, "Regler C" + juce::String (26 + i), ch (i, "sendA"), "Random-Delay-Send Kanal " + juce::String (i + 1) });
 
@@ -206,7 +206,7 @@ void ControllerWizard::paint (juce::Graphics& g)
         g.drawFittedText (U8 ("Der Assistent geht alle 9 Fader, 24 Regler und 14 Tasten der Reihe nach durch. "
                              "Bewege jeweils das orange markierte Element am UC-33. Welches UC-33-Preset aktiv ist, ist egal – "
                              "wichtig ist nur, dass jedes Element etwas anderes sendet (sonst warnt der Assistent).\n"
-                             "Belegung: F1–F8 Lautstärke, F9 Friction · Reihe 1 Filter · Reihe 2 Crush · Reihe 3 Random-Delay-Send · "
+                             "Belegung: F1–F8 Lautstärke, F9 Friction · Reihe 1 Filter · Reihe 2 PHASE / · Reihe 3 Random-Delay-Send · "
                              "Tasten: Mute 1–8, Play, PANIK, Szene ←/→, Freeze, All Mute. Stutter liegt auf Q W E R T Z U I."),
                           text, juce::Justification::topLeft, 6);
     }

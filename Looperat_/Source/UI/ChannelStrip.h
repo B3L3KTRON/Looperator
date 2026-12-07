@@ -34,7 +34,7 @@ protected:
     void saveAs();
     Engine& engine;
     const int ch;
-    float shownPos = -2.0f, shownRec = -1.0f;
+    float shownPos = -2.0f, shownRec = -1.0f, shownSel = -1.0f;
     int shownState = -1;
     const LoopData* shownData = nullptr;
     double shownBeats = 0.0;

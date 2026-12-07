@@ -5,7 +5,7 @@ namespace lr
 //==============================================================================
 WaveView::WaveView (Engine& e, int channel) : engine (e), ch (channel)
 {
-    setTooltip (U8 ("Klick: Loop laden · Datei hierher ziehen · Rechtsklick: Optionen"));
+    setTooltip (U8 ("Klick/Ziehen: Grid-Teile wählen · Doppelklick: ganzer Loop · Loop hierher ziehen · Rechtsklick: Laden & Optionen"));
 }
 
 void WaveView::tick()
@@ -17,6 +17,13 @@ void WaveView::tick()
     auto* d = engine.getLoop (ch);
     auto beats = d != nullptr ? d->numBeats : 0.0;
     auto loading = engine.isLoading (ch);
+    const float sel = c.p.selA->get() * 1000.0f + c.p.selB->get() + (float) c.p.stutLen->getIndex() * 3.0e4f
+                    + (c.p.rnd->on() ? 5.0e5f : 0.0f) + (c.p.stut->on() ? 1.0e6f : 0.0f);
+    if (sel != shownSel)
+    {
+        shownSel = sel;
+        repaint();
+    }
     if (std::abs (pos - shownPos) > 0.002f || rec != shownRec || state != shownState || d != shownData
         || beats != shownBeats || loading != shownLoading || state == LoopChannel::Armed)
     {
@@ -109,11 +116,7 @@ void WaveView::mouseDown (const juce::MouseEvent& e)
 {
     if (onInteraction)
         onInteraction();
-    if (! e.mods.isPopupMenu())
-    {
-        chooseFile();
-        return;
-    }
+    // left click no longer opens a file dialog (loading = drag & drop or this menu)
     auto* d = engine.getLoop (ch);
     juce::PopupMenu m;
     m.addItem (1, U8 ("Loop laden …"));

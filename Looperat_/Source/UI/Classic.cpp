@@ -387,6 +387,15 @@ void IconButton::drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> 
             g.drawEllipse (r.reduced (r.getWidth() * 0.27f), 1.4f);
             g.drawLine (cx, cy - s * 1.1f, cx, cy, 1.6f);
             break;
+        case Dice:
+        {
+            auto b = r.reduced (r.getWidth() * 0.22f);
+            g.drawRoundedRectangle (b, 2.0f, 1.2f);
+            const float dot = juce::jmax (1.6f, b.getWidth() * 0.16f);
+            for (auto f : { 0.25f, 0.5f, 0.75f })
+                g.fillEllipse (b.getX() + b.getWidth() * f - dot * 0.5f, b.getY() + b.getHeight() * f - dot * 0.5f, dot, dot);
+            break;
+        }
         case Letter:
             g.setFont (maxFont (r.getHeight() * 0.62f, true));
             g.drawText (letter, r, juce::Justification::centred);
@@ -480,6 +489,24 @@ void MaxSlider::paint (juce::Graphics& g)
         g.drawRect (t, 1.0f);
         for (int i = 1; i < 3; ++i)
             g.drawHorizontalLine ((int) (t.getY() + t.getHeight() * i / 3.0f), t.getX() + 2, t.getRight() - 2);
+    }
+    else if (readout)
+    {
+        const float tw = 12.0f;
+        const float x = inner.getX() + n * (inner.getWidth() - tw);
+        g.setColour (juce::Colours::black);
+        g.fillRect (inner.withRight (x));
+        g.setColour (juce::Colours::white);
+        g.fillRect (juce::Rectangle<float> (x, inner.getY(), tw, inner.getHeight()));
+        auto numBox = inner.removeFromRight (22.0f);
+        if (numBox.getX() > x + tw)
+        {
+            g.setColour (juce::Colours::black);
+            g.fillRect (numBox);
+        }
+        g.setColour (juce::Colours::white);
+        g.setFont (maxFont (11.0f, true));
+        g.drawText (param.getText(), numBox.reduced (2.0f, 0.0f), juce::Justification::centredRight);
     }
     else
     {

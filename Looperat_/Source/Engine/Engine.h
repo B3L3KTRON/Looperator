@@ -43,6 +43,8 @@ public:
 
     // ---- channel operations (message thread) ---------------------------------
     void loadFile (int ch, const juce::File& f, double beatsOverride = 0.0);
+    void resetPad(); // PAD CLR: drawn trail, X/Y and echoes back to zero
+    bool saveSetlistAs (const juce::File& f); // "write mastercomp"
     void randomisePattern (int ch);
     void resetPattern (int ch);
     void setLoop (int ch, std::unique_ptr<LoopData> d) { channels[(size_t) ch]->active.store (adopt (std::move (d))); }
@@ -79,6 +81,11 @@ public:
     juce::File getLastMixdown() const { return lastMixdown; }
 
     juce::File loopsRoot = SceneStore::loopsDir(); // loop browser root (persisted)
+
+    /** Finds a loop stored in a composition even if it was moved (new Mac, other disk):
+        same path → same file name next to the setlist → in the loop browser folder → in ~/Music/Looperat.
+        Also accepts the same name with another audio extension (.aif ↔ .wav). */
+    juce::File resolveAudioFile (const juce::String& storedPath);
 
     void setMidiClockOutput (const juce::String& deviceIdentifier);
     juce::String getMidiClockOutputId() const { return clockOutId; }
@@ -175,6 +182,10 @@ private:
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     std::atomic<bool> audioRunning { false };
     std::atomic<bool> fxResetRequested { false };
+    std::atomic<bool> padResetRequested { false };
+public:
+    std::atomic<int> padResetCounter { 0 }; // UI watches this to clear the drawn trail
+private:
     juce::SpinLock sceneLock;
     int housekeepingTick = 0;
 

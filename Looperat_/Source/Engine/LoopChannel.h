@@ -1,4 +1,5 @@
 #pragma once
+#include <climits>
 #include "Params.h"
 #include "LoopData.h"
 #include "Effects.h"
@@ -12,7 +13,8 @@ struct ChannelParams
 {
     Param *vol {}, *pan {}, *mute {}, *solo {}, *speed {}, *offset {}, *rev {}, *stut {}, *stutLen {},
           *pat {}, *patAmt {}, *crush {}, *drive {}, *fltX {}, *fltY {}, *fltMode {},
-          *sendA {}, *sendB {}, *sendC {}, *sync {}, *dub {}, *recLen {}, *patSpeed {};
+          *sendA {}, *sendB {}, *sendC {}, *sync {}, *dub {}, *recLen {}, *patSpeed {},
+          *selA {}, *selB {}, *rnd {}, *phDiv {};
     Param* steps[32] {}; // slice pattern: which of 32 slices plays on each step
 };
 
@@ -62,6 +64,7 @@ public:
     /** "Rastas": random slice order – steps keep their slice, jump, or repeat the previous one. */
     static std::array<int, patternSteps> makeRandomPattern (float amount, juce::Random& rng);
     std::atomic<int> currentPatternStep { -1 };
+    std::atomic<float> hotStart { 0.0f }, hotEnd { 1.0f }; // part currently playing (0..1), for the UI
 
     ChannelParams p;
 
@@ -97,7 +100,12 @@ private:
 
     // stutter
     bool stutWas = false;
-    double stutAnchor = 0.0, stutEngage = 0.0;
+    double stutAnchor = 0.0, stutPhase = 0.0, stutCur = 0.0, prevLb = 0.0;
+    int stutRepeats = 0;
+    // RND grid jumping
+    long long rndLastSeg = LLONG_MIN;
+    int rndPart = 0;
+    juce::uint32 rngState = 0x9E3779B9u;
 
     // free-running (unsynced) mode
     double freeFrame = 0.0;

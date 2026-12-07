@@ -184,6 +184,10 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
     const int gridDiv = gridDivisions[juce::jlimit (0, 6, p.stutLen->getIndex())];
     const bool patOn = p.pat->on();
     const double patSpeed = patternSpeeds[juce::jlimit (0, 2, p.patSpeed->getIndex())];
+    const bool rndOn = p.rnd->on();
+    const int phaseDiv = juce::jlimit (0, 15, p.phDiv->getIndex()) + 1; // 1 = off
+    const double selA = juce::jlimit (0.0, 1.0, (double) p.selA->get());
+    const double selB = juce::jlimit (0.0, 1.0, (double) p.selB->get());
     const bool synced = p.sync->on();
     const bool overdub = p.dub->on();
 
@@ -249,36 +253,105 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
             inc = d->sampleRate / sr * speed;
         }
 
-        double pos = wrapPositive (lbRaw, L);
-        const double stutLen = L / gridDiv; // GRID SIZ: loop divided into N segments (as in Dschihad)
+        // ---- grid selection (orange region in the waveform) -----------------
+        const double seg = L / gridDiv;  // GRID SIZ: loop divided into N parts (as in Dschihad)
+        const double R0 = juce::jlimit (0, gridDiv - 1, (int) std::floor (selA * gridDiv + 1.0e-6)) * seg;
+        const double R1 = juce::jlimit (R0 + seg, L, std::ceil (selB * gridDiv - 1.0e-6) * seg);
+        const double RL = juce::jmax (seg, R1 - R0);
+        const int parts = juce::jmax (1, (int) std::lround (RL / seg));
 
-        if (patOn)
+        const double basePos = R0 + wrapPositive (lbRaw, RL); // runs in time, inside the selection
+        double pos = basePos;
+        double hotA = R0, hotB = R0 + RL;
+
+        if (rndOn && parts > 1)
         {
-            // 32-step slice pattern; SPEED changes the step length (½ = slower, 2 = faster)
-            const double stepLen = L / patternSteps / patSpeed;
+            // RND: on every grid step jump to a random part of the selection (vocal cuts)
+            const auto segIdx = (long long) std::floor (lbRaw / seg);
+            if (segIdx != rndLastSeg)
+            {
+                rndLastSeg = segIdx;
+                rngState = rngState * 1664525u + 1013904223u;
+                rndPart = (int) ((rngState >> 8) % (juce::uint32) parts);
+            }
+            pos = R0 + rndPart * seg + wrapPositive (lbRaw, seg);
+            hotA = R0 + rndPart * seg;
+            hotB = hotA + seg;
+        }
+        else
+        {
+            rndLastSeg = LLONG_MIN;
+        }
+
+        if (patOn && ! rndOn)
+        {
+            // 32-step slice pattern inside the selection; SPEED changes the step length
+            const double stepLen = RL / patternSteps / patSpeed;
             const auto stepIdx = (long long) std::floor (lbRaw / stepLen);
             const int step = (int) (((stepIdx % patternSteps) + patternSteps) % patternSteps);
             const int src = juce::jlimit (0, patternSteps - 1, p.steps[step]->getIndex());
-            pos = wrapPositive (src * stepLen + (lbRaw - (double) stepIdx * stepLen), L);
+            pos = R0 + wrapPositive (src * stepLen + (lbRaw - (double) stepIdx * stepLen), RL);
             if (i == 0)
                 currentPatternStep.store (step, std::memory_order_relaxed);
         }
         else if (i == 0)
             currentPatternStep.store (-1, std::memory_order_relaxed);
 
+        if (phaseDiv > 1)
+        {
+            // PHASE /: the playing region shrinks to 1/N, always restarting at its beginning,
+            // locked to the master phase (same as phase mod (1/N) of the Dschihad phasor)
+            const double len = (hotB - hotA) / phaseDiv;
+            const double rel = (rndOn && parts > 1) ? wrapPositive (lbRaw, seg)
+                                                   : (patOn ? pos - hotA : wrapPositive (lbRaw, RL));
+            pos = hotA + wrapPositive (rel, len);
+            hotB = hotA + len;
+        }
+
         if (stutOn)
         {
+            // Stutter roll: restart at the beginning of the current grid part, repeat,
+            // then halve the length again and again until it buzzes ("drrrr").
+            const double beatInc = synced ? ctx.playBps * speed : (d->sampleRate / sr * speed) / N * L;
             if (! stutWas)
             {
                 stutWas = true;
-                stutAnchor = std::floor (pos / stutLen) * stutLen;
-                stutEngage = lbRaw;
+                stutAnchor = std::floor (pos / seg + 1.0e-9) * seg;
+                stutPhase = 0.0;
+                stutCur = seg;
+                stutRepeats = 0;
             }
-            pos = wrapPositive (stutAnchor + std::fmod (juce::jmax (0.0, lbRaw - stutEngage), stutLen), L);
+            else
+            {
+                stutPhase += beatInc;
+            }
+            const double beatsPerSec = ctx.masterBps * sr;
+            const double minLen = juce::jmax (seg / 64.0, beatsPerSec > 0.0 ? 0.012 * beatsPerSec : seg / 64.0);
+            while (stutPhase >= stutCur)
+            {
+                stutPhase -= stutCur;
+                ++stutRepeats;
+                const int needed = (stutCur >= seg * 0.999) ? 2 : 1; // full part twice, then accelerate
+                if (stutRepeats >= needed && stutCur * 0.5 >= minLen)
+                {
+                    stutCur *= 0.5;
+                    stutRepeats = 0;
+                    stutPhase = std::fmod (stutPhase, stutCur);
+                }
+            }
+            pos = wrapPositive (stutAnchor + stutPhase, L);
+            hotA = stutAnchor;
+            hotB = stutAnchor + stutCur;
         }
         else
         {
             stutWas = false;
+        }
+
+        if (i == 0)
+        {
+            hotStart.store ((float) (hotA / L), std::memory_order_relaxed);
+            hotEnd.store ((float) (hotB / L), std::memory_order_relaxed);
         }
 
         if (reverse)
@@ -290,9 +363,9 @@ void LoopChannel::process (const Context& ctx, int n, const Outputs& out) noexce
         double frame = wrapPositive (pos / L * N, (double) N);
 
         // ---- overdub (writes at the un-manipulated position) --------------
-        if (overdub && ctx.playing && ctx.inL != nullptr && ! stutOn && ! patOn && ! reverse && ! d->isRecording)
+        if (overdub && ctx.playing && ctx.inL != nullptr && ! stutOn && ! patOn && ! rndOn && phaseDiv == 1 && ! reverse && ! d->isRecording)
         {
-            const auto wf = (int) wrapPositive (wrapPositive (lbRaw, L) / L * N, (double) N);
+            const auto wf = (int) wrapPositive (basePos / L * N, (double) N);
             auto* wl = d->buffer.getWritePointer (0);
             auto* wr = d->buffer.getWritePointer (1);
             wl[wf] = juce::jlimit (-2.0f, 2.0f, wl[wf] + ctx.inL[i]);

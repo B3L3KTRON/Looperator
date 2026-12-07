@@ -148,7 +148,7 @@ private:
 class IconButton : public juce::Component, public juce::SettableTooltipClient, public Bound
 {
 public:
-    enum Icon { Star, Move, Hand, Pencil, Cross, Reverse, Box, Power, Letter };
+    enum Icon { Star, Move, Hand, Pencil, Cross, Reverse, Box, Power, Letter, Dice };
     IconButton (BindingHub& h, Param& p, Icon icon, const juce::String& letter = {});
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -185,9 +185,11 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void refresh() override;
     void repaintBound() override { repaint(); }
+    /** Max-4 "PHASE /" look: black bar up to the thumb, value printed at the right */
+    void setValueReadout (bool b) { readout = b; repaint(); }
 private:
     void setFrom (juce::Point<float>);
-    bool vertical;
+    bool vertical, readout = false;
     float shown = -1.0f;
 };
 
