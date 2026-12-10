@@ -687,8 +687,12 @@ int main()
         e.params.set ("ch2.vol", 0.3f);
         e.params.set ("ch1.sendC", 0.5f);       // hall -> FX stem
         e.params.set ("drum.on", 1.0f);
-        e.randomiseDrums();
+        // deterministic drums (the dice would make the level random): kick on 1 and 3, hat on the offbeats
+        for (int v = 0; v < DrumSeq::numVoices; ++v)
+            for (int st = 0; st < DrumSeq::numSteps; ++st)
+                e.params.set (*e.getDrums().p.steps[v][st], (v == 0 && st % 8 == 0) || (v == 3 && st % 4 == 2) ? 0.5f : 0.0f);
         e.params.set ("master", std::sqrt (0.8f)); // master gain = 1.0 (mg^2 * 1.25)
+        e.params.set ("limiter", 0.0f);             // stems are taken before the master section: compare without limiting
         e.params.set ("play", 1.0f);
         e.params.set ("recStems", 1.0f);
         Renderer r (e);
@@ -731,10 +735,12 @@ int main()
             ref += (double) master.getSample (0, i) * master.getSample (0, i);
         }
         const double db = 10.0 * std::log10 ((err + 1.0e-20) / (ref + 1.0e-20));
+        CHECK (master.getMagnitude (0, 0, master.getNumSamples()) < 0.99f, "Testsignal bleibt unter 0 dBFS");
         CHECK (db < -60.0, "Summe der Spuren = Master, sample-genau (Abweichung " + juce::String (db, 1).toStdString() + " dB)");
         auto fx = read ("11 FX (Delays, Hall, Pad).wav");
         CHECK (fx.getRMSLevel (0, 0, fx.getNumSamples()) > 1.0e-3f, "Hall landet in der FX-Spur");
         folder.deleteRecursively();
+        e.params.set ("limiter", 1.0f);
         e.params.set ("recStems", 0.0f);
         e.params.set ("master", 0.8f);
     }
