@@ -55,6 +55,11 @@ public:
     bool blockedByLock();         // LOCK on: refuses destructive actions (load / clear / delete)
     void randomiseDrums(); // drum dice: new groove on every press // PAD CLR: drawn trail, X/Y and echoes back to zero
     bool saveSetlistAs (const juce::File& f); // "write mastercomp"
+    /** Collect all: setlist + every loop / drum sample it uses (incl. live recordings and the
+        current state) -> one .looperat file (zip) with relative paths. */
+    bool exportPackage (const juce::File& dest, juce::String& report);
+    /** Unpacks a .looperat file into Sets/<name>/ and opens its setlist – samples load from there. */
+    bool importPackage (const juce::File& pkg, juce::String& report);
     void randomisePattern (int ch);
     void resetPattern (int ch);
     void setLoop (int ch, std::unique_ptr<LoopData> d) { channels[(size_t) ch]->active.store (adopt (std::move (d))); }
@@ -90,6 +95,10 @@ public:
     void stopOutputRecording();
     bool isOutputRecording() const { return outputRecording.load(); }
     juce::File getLastMixdown() const { return lastMixdown; }
+    /** Stems: 8 channels + Drums + Input + FX returns, pre master (comp/limiter/fader).
+        Their sum equals the mix before the master section. */
+    static constexpr int numStems = 11;
+    static juce::String stemName (int i);
 
     juce::File loopsRoot = SceneStore::loopsDir(); // loop browser root (persisted)
 
@@ -182,6 +191,9 @@ private:
     // output recording
     juce::TimeSliceThread writerThread { "Looperat Recorder" };
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> threadedWriter;
+    std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, numStems> stemWriters;
+    std::atomic<bool> stemsActive { false };
+    juce::AudioBuffer<float> stemBuf; // numStems * 2 channels
     juce::SpinLock writerLock;
     std::atomic<bool> outputRecording { false };
     juce::File lastMixdown;

@@ -301,6 +301,7 @@ private:
     MaxButton limiter, clockOut, tap, panic, muteAll;
     RoundButton recOut, play;
     PlainButton openMix { "open" };
+    MaxButton recStems;
     NumBox tempo;
     InfoBox linkInfo;
     PhaseBox phaseBox;
@@ -309,7 +310,7 @@ private:
     FreeMenu sceneMenu;
     InfoBox sceneIndex;
     PlainButton store { "store" }, overwrite { U8 ("überschr.") }, loadAll { "LOAD ALL", true },
-                prev { U8 ("◀") }, next { U8 ("▶") }, newSet { "neu" }, openSet { U8 ("öffnen") }, saveSet { "sichern als" }, delScene { U8 ("löschen") };
+                prev { U8 ("◀") }, next { U8 ("▶") }, newSet { "neu" }, openSet { U8 ("öffnen") }, saveSet { "sichern" }, packSet { "packen" }, delScene { U8 ("löschen") };
     int pickedScene = -1;
 
     // delay panel

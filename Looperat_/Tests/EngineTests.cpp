@@ -614,6 +614,131 @@ int main()
         if (had) f.replaceWithData (backup.getData(), backup.getSize()); else f.deleteFile();
     }
 
+    std::cout << "\n[6n] Set packen und wieder laden (.looperat)\n";
+    resetEngine (e);
+    {
+        auto src = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("looperat-pack-src");
+        src.deleteRecursively();
+        src.getChildFile ("a").createDirectory();
+        src.getChildFile ("b").createDirectory();
+        auto wav1 = src.getChildFile ("a/beat_4_120.wav"), wav2 = src.getChildFile ("b/beat_4_120.wav"); // same name, different files
+        makeStepLoop (4, 120.0)->saveToWav (wav1);
+        makeSineLoop (4, 120.0, 330.0)->saveToWav (wav2);
+        auto oldSet = e.scenes.file;
+        auto oldScenes = e.scenes.scenes;
+        e.saveSetlistAs (src.getChildFile ("Gig.json"));
+        Scene s1; s1.name = "eins"; s1.tempo = 120.0; s1.slots[0].file = wav1.getFullPathName(); s1.slots[1].file = wav2.getFullPathName();
+        e.scenes.scenes = { s1 };
+        e.setLoop (2, makeSineLoop (4, 120.0, 550.0)); // live recording, never saved
+        auto pkg = src.getChildFile ("Gig.looperat");
+        juce::String report;
+        CHECK (e.exportPackage (pkg, report) && pkg.existsAsFile(), "gepackt: " + report.toStdString());
+        juce::ZipFile z (pkg);
+        CHECK (z.getEntry ("setlist.json") != nullptr && z.getNumEntries() == 4,
+               "Paket enthält Setlist + 3 Samples (gleiche Namen getrennt, Live-Aufnahme dabei): " + std::to_string (z.getNumEntries()));
+        // simulate another Mac: originals gone
+        src.getChildFile ("a").deleteRecursively();
+        src.getChildFile ("b").deleteRecursively();
+        resetEngine (e);
+        CHECK (e.importPackage (pkg, report), "geladen: " + report.toStdString());
+        const int idx = 0;
+        e.params.set ("play", 1.0f);
+        e.launchScene (idx);
+        for (int k = 0; k < 400 && e.scenes.current != idx; ++k)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            float silence[BS] = {};
+            float* o[2] = { silence, silence };
+            const float* in[2] = { silence, silence };
+            e.processBlock (in, 2, o, 2, BS);
+            e.runHousekeeping();
+        }
+        auto* l0 = e.getLoop (0);
+        auto* l1 = e.getLoop (1);
+        CHECK (l0 != nullptr && l1 != nullptr && l0->file.isAChildOf (e.scenes.file.getParentDirectory())
+                   && l0->file != l1->file,
+               "Komposition lädt die Samples aus dem entpackten Paket (Originale gelöscht)");
+        CHECK (e.scenes.scenes.size() == 2 && e.scenes.scenes[1].name.contains ("Aktueller Stand"), "aktueller Stand als eigene Komposition mitgepackt");
+        {
+            auto bad = src.getChildFile ("evil.looperat");
+            auto t = src.getChildFile ("x.txt");
+            t.replaceWithText ("x");
+            juce::ZipFile::Builder b;
+            b.addFile (t, 0, "setlist.json");
+            b.addFile (t, 0, "../../evil.txt");
+            { juce::FileOutputStream os (bad); b.writeToStream (os, nullptr); }
+            juce::String rep;
+            CHECK (! e.importPackage (bad, rep) && ! SceneStore::setsDir().getSiblingFile ("evil.txt").exists(),
+                   "manipuliertes Paket mit ../-Pfaden wird abgelehnt");
+        }
+        auto unpacked = e.scenes.file.getParentDirectory();
+        e.scenes.scenes = oldScenes;
+        e.scenes.file = oldSet;
+        resetEngine (e);
+        unpacked.deleteRecursively();
+        src.deleteRecursively();
+    }
+
+    std::cout << "\n[6o] Mitschnitt mit Einzelspuren (Stems)\n";
+    resetEngine (e);
+    {
+        e.setLoop (0, makeSineLoop (4, 120.0, 220.0, 0.2f));
+        e.setLoop (1, makeStepLoop (4, 120.0));
+        e.params.set ("ch2.vol", 0.3f);
+        e.params.set ("ch1.sendC", 0.5f);       // hall -> FX stem
+        e.params.set ("drum.on", 1.0f);
+        e.randomiseDrums();
+        e.params.set ("master", std::sqrt (0.8f)); // master gain = 1.0 (mg^2 * 1.25)
+        e.params.set ("play", 1.0f);
+        e.params.set ("recStems", 1.0f);
+        Renderer r (e);
+        r.render (0.2);
+        CHECK (e.startOutputRecording(), "Mitschnitt mit Stems gestartet");
+        r.render (2.0);
+        e.stopOutputRecording();
+        const auto folder = e.getLastMixdown();
+        auto files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        CHECK (folder.isDirectory() && files.size() == 12, "Ordner mit Master + 11 Spuren: " + std::to_string (files.size()) + " Dateien");
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        auto read = [&] (const juce::String& name)
+        {
+            juce::AudioBuffer<float> b;
+            if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (folder.getChildFile (name))); rd != nullptr)
+            {
+                b.setSize (2, (int) rd->lengthInSamples);
+                rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+            }
+            return b;
+        };
+        auto master = read ("00 Master.wav");
+        juce::AudioBuffer<float> sum (2, master.getNumSamples());
+        sum.clear();
+        bool sameLen = master.getNumSamples() > (int) SR;
+        for (int i = 0; i < Engine::numStems; ++i)
+        {
+            auto st = read (juce::String (i + 1).paddedLeft ('0', 2) + " " + Engine::stemName (i) + ".wav");
+            sameLen = sameLen && st.getNumSamples() == master.getNumSamples();
+            for (int c = 0; c < 2; ++c)
+                sum.addFrom (c, 0, st, c, 0, juce::jmin (st.getNumSamples(), sum.getNumSamples()));
+        }
+        CHECK (sameLen, "alle Dateien exakt gleich lang");
+        double err = 0.0, ref = 0.0;
+        for (int i = (int) SR / 2; i < master.getNumSamples() - e.limiter.getLatency(); ++i) // tail: still in the limiter
+        {
+            const double d = master.getSample (0, i) - sum.getSample (0, i);
+            err += d * d;
+            ref += (double) master.getSample (0, i) * master.getSample (0, i);
+        }
+        const double db = 10.0 * std::log10 ((err + 1.0e-20) / (ref + 1.0e-20));
+        CHECK (db < -60.0, "Summe der Spuren = Master, sample-genau (Abweichung " + juce::String (db, 1).toStdString() + " dB)");
+        auto fx = read ("11 FX (Delays, Hall, Pad).wav");
+        CHECK (fx.getRMSLevel (0, 0, fx.getNumSamples()) > 1.0e-3f, "Hall landet in der FX-Spur");
+        folder.deleteRecursively();
+        e.params.set ("recStems", 0.0f);
+        e.params.set ("master", 0.8f);
+    }
+
     std::cout << "\n[6m] CPU-Last (Benchmark)\n";
     {
         auto bench = [&] (const char* what, std::function<void()> setup)

@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include <map>
 #include <cmath>
 
 namespace lr
@@ -219,6 +220,7 @@ void Engine::defineParams()
     params.addContinuous ("comp.mix", "COMP Mix", 0.0f, 1.0f, 1.0f).storedInScene = false;
     params.addChoice ("comp.hpf", "COMP Sidechain-HPF", { "Aus", "60 Hz", "90 Hz", "150 Hz" }, 2).storedInScene = false;
     params.addToggle ("recOut", "Mitschnitt").storedInScene = false;
+    params.addToggle ("recStems", U8 ("Mitschnitt: jede Spur einzeln (Stems)")).storedInScene = false;
     params.addAction ("muteAll", "Alle stumm");
     params.addAction ("tap", "Tap Tempo");
     params.addAction ("scene.next", U8 ("Nächste Szene"));
@@ -260,6 +262,8 @@ void Engine::prepare (double sr, int block)
 {
     sampleRate = sr;
     maxBlock = juce::jmax (32, block);
+    stemBuf.setSize (numStems * 2, maxBlock, false, true, false);
+    stemBuf.clear();
     for (auto* b : { &mixBus, &sendA, &sendB, &sendC, &scratch, &inputBuf })
         b->setSize (2, maxBlock, false, true, false);
     clockOutBuffer.ensureSize (2048);
@@ -433,14 +437,44 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
                                sendA.getWritePointer (0), sendA.getWritePointer (1),
                                sendB.getWritePointer (0), sendB.getWritePointer (1),
                                sendC.getWritePointer (0), sendC.getWritePointer (1) };
-    for (auto& c : channels)
-        c->process (ctx, n, bus);
-    drums.process (playStart, playBps, blk.playing, n, bus);
+    const bool stems = stemsActive.load (std::memory_order_acquire);
+    if (! stems)
+    {
+        for (auto& c : channels)
+            c->process (ctx, n, bus);
+        drums.process (playStart, playBps, blk.playing, n, bus);
+    }
+    else
+    {
+        // each source renders into its own stem buffer, which is then added to the sum
+        for (int ch = 0; ch < stemBuf.getNumChannels(); ++ch)
+            juce::FloatVectorOperations::clear (stemBuf.getWritePointer (ch), n);
+        auto stemOut = [&] (int i)
+        {
+            auto o = bus;
+            o.mixL = stemBuf.getWritePointer (i * 2);
+            o.mixR = stemBuf.getWritePointer (i * 2 + 1);
+            return o;
+        };
+        for (int i = 0; i < numChannels; ++i)
+            channels[(size_t) i]->process (ctx, n, stemOut (i));
+        drums.process (playStart, playBps, blk.playing, n, stemOut (8));
+        for (int i = 0; i < 9; ++i)
+            for (int c = 0; c < 2; ++c)
+                mixBus.addFrom (c, 0, stemBuf, i * 2 + c, 0, n);
+    }
 
     // ---- live input: monitoring and FX sends (vocal "Kaoss" treatment) ------------
     const float mon = (*g_in_mon).get();
     const float iA = (*g_in_sendA).get(), iB = (*g_in_sendB).get(), iC = (*g_in_sendC).get();
-    if (mon > 0.0f) { mixBus.addFrom (0, 0, inL, n, mon); mixBus.addFrom (1, 0, inR, n, mon); }
+    if (mon > 0.0f)
+    {
+        mixBus.addFrom (0, 0, inL, n, mon); mixBus.addFrom (1, 0, inR, n, mon);
+        if (stems) { stemBuf.addFrom (18, 0, inL, n, mon); stemBuf.addFrom (19, 0, inR, n, mon); }
+    }
+    if (stems) // FX stem = what the effects add to the sum (computed as after - before)
+        for (int c = 0; c < 2; ++c)
+            juce::FloatVectorOperations::copy (stemBuf.getWritePointer (20 + c), mixBus.getReadPointer (c), n);
     if (iA > 0.0f)  { sendA.addFrom (0, 0, inL, n, iA);   sendA.addFrom (1, 0, inR, n, iA); }
     if (iB > 0.0f)  { sendB.addFrom (0, 0, inL, n, iB);   sendB.addFrom (1, 0, inR, n, iB); }
     if (iC > 0.0f)  { sendC.addFrom (0, 0, inL, n, iC);   sendC.addFrom (1, 0, inR, n, iC); }
@@ -493,6 +527,13 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
         padActivity.store (padDelay.getActivity());
     }
 
+    if (stems)
+        for (int c = 0; c < 2; ++c)
+        {
+            auto* fx = stemBuf.getWritePointer (20 + c);
+            juce::FloatVectorOperations::subtract (fx, mixBus.getReadPointer (c), fx, n); // after - before
+        }
+
     // ---- master -------------------------------------------------------------------------
     {
         BusCompressor::Settings cs;
@@ -539,10 +580,18 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     // ---- output recording ---------------------------------------------------------------
     {
         const juce::SpinLock::ScopedTryLockType sl (writerLock);
-        if (sl.isLocked() && threadedWriter != nullptr)
+        // with stems: write all files in the same blocks or none (sample-exact alignment)
+        if (sl.isLocked() && threadedWriter != nullptr && (stemWriters[0] == nullptr || stems))
         {
             const float* chans[2] = { mixBus.getReadPointer (0), mixBus.getReadPointer (1) };
             threadedWriter->write (chans, n);
+            if (stems)
+                for (int i = 0; i < numStems; ++i)
+                    if (stemWriters[(size_t) i] != nullptr)
+                    {
+                        const float* sc[2] = { stemBuf.getReadPointer (i * 2), stemBuf.getReadPointer (i * 2 + 1) };
+                        stemWriters[(size_t) i]->write (sc, n);
+                    }
         }
     }
 
@@ -887,6 +936,128 @@ juce::File Engine::resolveAudioFile (const juce::String& storedPath)
     return direct;
 }
 
+bool Engine::exportPackage (const juce::File& dest, juce::String& report)
+{
+    // 1) what to pack: the setlist, plus the current state if it uses loops no scene knows
+    std::vector<Scene> list = scenes.scenes;
+    {
+        auto now = captureScene (U8 ("Aktueller Stand"));
+        juce::StringArray known;
+        for (auto& sc : list)
+            for (auto& sl : sc.slots) known.addIfNotAlreadyThere (sl.file);
+        bool extra = list.empty();
+        for (auto& sl : now.slots)
+            extra = extra || (sl.file.isNotEmpty() && ! known.contains (sl.file));
+        if (extra)
+            list.push_back (now);
+    }
+
+    // 2) collect the files (unique names inside the package)
+    std::map<juce::String, juce::String> mapping; // original path -> "Samples/<name>"
+    std::map<juce::String, juce::File> files;     // package path -> file
+    juce::StringArray missing;
+    auto add = [&] (juce::String& path)
+    {
+        if (path.isEmpty())
+            return;
+        if (auto it = mapping.find (path); it != mapping.end()) { path = it->second; return; }
+        const auto f = resolveAudioFile (path);
+        if (! f.existsAsFile()) { missing.addIfNotAlreadyThere (path); return; }
+        juce::String name = f.getFileName();
+        for (int k = 2; files.count ("Samples/" + name) > 0 && files["Samples/" + name] != f; ++k)
+            name = f.getFileNameWithoutExtension() + " (" + juce::String (k) + ")" + f.getFileExtension();
+        const auto rel = "Samples/" + name;
+        files[rel] = f;
+        mapping[path] = rel;
+        path = rel;
+    };
+    for (auto& sc : list)
+    {
+        for (auto& sl : sc.slots) add (sl.file);
+        for (auto& dr : sc.drums) add (dr);
+    }
+
+    // 3) write setlist.json + samples into the zip
+    auto tmpDir = juce::File::createTempFile ("looperat-pack");
+    tmpDir.createDirectory();
+    SceneStore packed;
+    packed.scenes = list;
+    const auto json = tmpDir.getChildFile ("setlist.json");
+    packed.saveAs (json);
+
+    juce::ZipFile::Builder zip;
+    zip.addFile (json, 6, "setlist.json");
+    int64_t bytes = 0;
+    for (auto& [rel, f] : files)
+    {
+        zip.addFile (f, 0, rel); // audio hardly compresses: store (fast)
+        bytes += f.getSize();
+    }
+    auto target = dest.withFileExtension ("looperat");
+    auto tmpZip = target.getSiblingFile (target.getFileNameWithoutExtension() + ".tmp");
+    bool ok = false;
+    {
+        juce::FileOutputStream out (tmpZip);
+        if (out.openedOk())
+        {
+            out.setPosition (0);
+            out.truncate();
+            ok = zip.writeToStream (out, nullptr);
+        }
+    }
+    ok = ok && tmpZip.moveFileTo (target);
+    tmpDir.deleteRecursively();
+
+    report = ok ? juce::String ((int) list.size()) + " Kompositionen, " + juce::String ((int) files.size()) + " Samples ("
+                    + juce::File::descriptionOfSizeInBytes (bytes) + ") -> " + target.getFileName()
+                : "Konnte nicht schreiben: " + target.getFullPathName();
+    if (! missing.isEmpty())
+        report << " – nicht gefunden: " << missing.joinIntoString (", ");
+    status ("Paket: " + report);
+    return ok;
+}
+
+bool Engine::importPackage (const juce::File& pkg, juce::String& report)
+{
+    if (blockedByLock())
+        return false;
+    juce::ZipFile zip (pkg);
+    if (zip.getNumEntries() == 0 || zip.getEntry ("setlist.json") == nullptr)
+    {
+        report = "Kein Looperat-Paket: " + pkg.getFileName();
+        status (report);
+        return false;
+    }
+    auto dir = SceneStore::setsDir().getChildFile (pkg.getFileNameWithoutExtension());
+    for (int k = 2; dir.exists(); ++k)
+        dir = SceneStore::setsDir().getChildFile (pkg.getFileNameWithoutExtension() + " " + juce::String (k));
+    dir.createDirectory();
+    // refuse entries that would escape the folder ("../")
+    for (int i = 0; i < zip.getNumEntries(); ++i)
+        if (auto* en = zip.getEntry (i); en != nullptr && (en->filename.contains ("..") || juce::File::isAbsolutePath (en->filename)))
+        {
+            report = U8 ("Paket enthält ungültige Pfade – abgebrochen");
+            status (report);
+            dir.deleteRecursively();
+            return false;
+        }
+    const auto res = zip.uncompressTo (dir, true);
+    if (res.failed())
+    {
+        report = "Entpacken fehlgeschlagen: " + res.getErrorMessage();
+        status (report);
+        return false;
+    }
+    const auto setlist = dir.getChildFile ("setlist.json");
+    const auto named = dir.getChildFile (pkg.getFileNameWithoutExtension() + ".json");
+    setlist.moveFileTo (named);
+    const bool ok = openSetlist (named); // relative "Samples/..." paths resolve next to the setlist
+    report = ok ? juce::String ((int) scenes.scenes.size()) + " Kompositionen geladen aus " + pkg.getFileName()
+                : "Setlist im Paket nicht lesbar";
+    status (report);
+    return ok;
+}
+
 bool Engine::saveSetlistAs (const juce::File& f)
 {
     const bool ok = scenes.saveAs (f);
@@ -900,6 +1071,11 @@ bool Engine::openSetlist (const juce::File& f)
 {
     if (blockedByLock())
         return false;
+    if (f.hasFileExtension ("looperat"))
+    {
+        juce::String report;
+        return importPackage (f, report);
+    }
     if (! f.hasFileExtension ("json"))
     {
         // old !DSCHIHAD set / composition file -> new setlist next to the others
@@ -1220,45 +1396,92 @@ void Engine::handleAction (const juce::String& id)
 }
 
 //==============================================================================
+juce::String Engine::stemName (int i)
+{
+    if (i < 8) return "Kanal " + juce::String (i + 1);
+    return i == 8 ? juce::String ("Drums") : i == 9 ? juce::String ("Input") : juce::String ("FX (Delays, Hall, Pad)");
+}
+
 bool Engine::startOutputRecording()
 {
     stopOutputRecording();
-    auto f = SceneStore::mixdownDir().getChildFile ("Looperat_" + juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S") + ".wav");
-    f.getParentDirectory().createDirectory();
-    std::unique_ptr<juce::OutputStream> stream (f.createOutputStream());
-    if (stream == nullptr)
-        return false;
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S");
+    const bool withStems = params["recStems"].on();
+    // with stems everything goes into one session folder, ready to drag into a DAW
+    const auto folder = withStems ? SceneStore::mixdownDir().getChildFile ("Looperat_" + stamp) : SceneStore::mixdownDir();
+    folder.createDirectory();
+    auto makeWriter = [this] (const juce::File& f) -> std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>
+    {
+        std::unique_ptr<juce::OutputStream> stream (f.createOutputStream());
+        if (stream == nullptr)
+            return {};
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (sampleRate)
+                                                       .withNumChannels (2)
+                                                       .withBitsPerSample (24));
+        if (writer == nullptr)
+            return {};
+        return std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 65536);
+    };
 
-    juce::WavAudioFormat wav;
-    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
-                                                   .withSampleRate (sampleRate)
-                                                   .withNumChannels (2)
-                                                   .withBitsPerSample (24));
-    if (writer == nullptr)
+    auto f = withStems ? folder.getChildFile ("00 Master.wav") : folder.getChildFile ("Looperat_" + stamp + ".wav");
+    auto master = makeWriter (f);
+    if (master == nullptr)
         return false;
+    std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, numStems> stemW;
+    if (withStems)
+        for (int i = 0; i < numStems; ++i)
+        {
+            stemW[(size_t) i] = makeWriter (folder.getChildFile (juce::String (i + 1).paddedLeft ('0', 2) + " " + stemName (i) + ".wav"));
+            if (stemW[(size_t) i] == nullptr)
+                return false;
+            // the master runs through the limiter look-ahead: pre-roll the stems by the same amount,
+            // so every file lines up sample-exactly with "00 Master.wav"
+            const int lat = limiter.getLatency();
+            juce::HeapBlock<float> zeros ((size_t) juce::jmax (1, lat), true);
+            const float* z[2] = { zeros.get(), zeros.get() };
+            if (lat > 0)
+                stemW[(size_t) i]->write (z, lat);
+        }
 
     writerThread.startThread();
-    auto tw = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 65536);
+    stemsActive.store (withStems, std::memory_order_release); // before the writers: no block is half-written
     {
         const juce::SpinLock::ScopedLockType sl (writerLock);
-        threadedWriter = std::move (tw);
+        threadedWriter = std::move (master);
+        stemWriters = std::move (stemW);
     }
-    lastMixdown = f;
+    lastMixdown = withStems ? folder : f;
     outputRecording.store (true);
-    status (U8 ("Mitschnitt läuft: ") + f.getFileName());
+    status (U8 ("Mitschnitt läuft: ") + lastMixdown.getFileName() + (withStems ? U8 (" (Master + 11 Spuren)") : juce::String()));
     return true;
 }
 
 void Engine::stopOutputRecording()
 {
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
+    std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, numStems> oldStems;
+    stemsActive.store (false, std::memory_order_release);
     {
         const juce::SpinLock::ScopedLockType sl (writerLock);
         old = std::move (threadedWriter);
+        oldStems = std::move (stemWriters);
     }
     if (old != nullptr)
     {
+        if (oldStems[0] != nullptr)
+        {
+            // the last look-ahead samples of the master are still inside the limiter:
+            // pad the master so that all files end on the same sample as well
+            const int lat = limiter.getLatency();
+            juce::HeapBlock<float> zeros ((size_t) juce::jmax (1, lat), true);
+            const float* z[2] = { zeros.get(), zeros.get() };
+            if (lat > 0)
+                old->write (z, lat);
+        }
         old.reset(); // flushes to disk
+        for (auto& w : oldStems) w.reset();
         status ("Mitschnitt gespeichert: " + lastMixdown.getFileName());
     }
     outputRecording.store (false);
@@ -1402,7 +1625,7 @@ void Engine::initialiseDevices()
     if (auto* comp = settings["compressor"].getDynamicObject())
         for (auto& prop : comp->getProperties())
             if (auto* p = params.find (prop.name.toString());
-                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter"))
+                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter" || p->id == "recStems"))
                 params.set (*p, (float) prop.value);
 
     if (juce::File root (settings["loopsRoot"].toString()); settings["loopsRoot"].toString().isNotEmpty() && root.isDirectory())
@@ -1439,7 +1662,7 @@ void Engine::saveSettings()
     {
         auto* comp = new juce::DynamicObject();
         for (auto& p : params.all())
-            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter")
+            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter" || p->id == "recStems")
                 comp->setProperty (p->id, p->get());
         o->setProperty ("compressor", juce::var (comp));
     }

@@ -1075,6 +1075,7 @@ MainComponent::MainComponent (Engine& e)
       tap (hub, e.params["tap"], "tap"), panic (hub, e.params["panic"], "PANIK!", true),
       muteAll (hub, e.params["muteAll"], "ALL MUTE"),
       recOut (hub, e.params["recOut"], recRed), play (hub, e.params["play"], ledGreen),
+      recStems (hub, e.params["recStems"], "STEMS"),
       tempo (hub, e.params["tempo"]),
       phaseBox (e),
       bdlTime (hub, e.params["bdl.time"], 4),
@@ -1173,6 +1174,9 @@ MainComponent::MainComponent (Engine& e)
     // ---- master panel ------------------------------------------------------
     openMix.onClick = [] { SceneStore::mixdownDir().startAsProcess(); };
     openMix.setTooltip (U8 ("Mitschnitt-Ordner öffnen"));
+    recStems.setTooltip (U8 ("STEMS: beim Mitschnitt zusätzlich jede Spur einzeln (Kanal 1–8, Drums, Input, FX) als WAV – "
+                             "alle in einem Ordner, gleich lang und sample-genau, zum Nachbearbeiten in Ableton/Cubase. "
+                             "Vor dem Start von RECORD einschalten."));
     recOut.setTooltip ("RECORD: Summe als WAV mitschneiden");
     play.setTooltip ("ON/OFF: Master-Phase starten/stoppen (Leertaste)");
     friction.setTooltip (U8 ("FRICTION: Bandbremse – alle Loops langsamer, beim Loslassen zurück in Sync (Taste F)"));
@@ -1184,7 +1188,7 @@ MainComponent::MainComponent (Engine& e)
     };
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &master, &meterL, &meterR, &friction, &quant, &clockSrc, &limiter, &clockOut, &tap, &panic, &muteAll,
-             &recOut, &play, &openMix, &tempo, &linkInfo, &phaseBox })
+             &recOut, &play, &openMix, &recStems, &tempo, &linkInfo, &phaseBox })
         addAndMakeVisible (c);
 
     // ---- preset panel ------------------------------------------------------
@@ -1227,7 +1231,7 @@ MainComponent::MainComponent (Engine& e)
     };
     openSet.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> (U8 ("Setlist öffnen – oder alte DSCHIHAD-Set-Datei importieren"), SceneStore::setsDir(), "*");
+        chooser = std::make_unique<juce::FileChooser> (U8 ("Setlist öffnen – auch .looperat-Pakete und alte DSCHIHAD-Sets"), SceneStore::setsDir(), "*");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) engine.openSetlist (fc.getResult()); });
     };
@@ -1240,9 +1244,24 @@ MainComponent::MainComponent (Engine& e)
     };
     newSet.setTooltip ("Neue, leere Setlist (Sammlung von Kompositionen)");
     openSet.setTooltip (U8 ("read mastercomp: Setlist mit allen Kompositionen öffnen – fehlende Loops werden im Loop-Ordner gesucht"));
-    saveSet.setTooltip ("write mastercomp: alle Kompositionen in eine Datei sichern");
+    saveSet.setTooltip ("Sichern unter: alle Kompositionen in eine Setlist-Datei (write mastercomp)");
+    packSet.setTooltip (U8 ("PACKEN: Setlist + alle benutzten Loops und Drum-Samples (auch Live-Aufnahmen) in EINE .looperat-Datei – "
+                            "zum Mitnehmen auf einen anderen Mac. Laden mit „öffnen“."));
+    packSet.onClick = [this]
+    {
+        auto name = engine.scenes.file != juce::File() ? engine.scenes.file.getFileNameWithoutExtension() : juce::String ("Looperat Set");
+        chooser = std::make_unique<juce::FileChooser> (U8 ("Set packen (alle Samples in eine Datei)"),
+                                                       juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile (name + ".looperat"), "*.looperat");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  if (fc.getResult() == juce::File()) return;
+                                  juce::String report;
+                                  engine.exportPackage (fc.getResult(), report);
+                              });
+    };
     for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &sceneMenu, &sceneIndex, &store, &overwrite, &loadAll, &prev, &next, &newSet, &openSet, &saveSet, &delScene })
+             &sceneMenu, &sceneIndex, &store, &overwrite, &loadAll, &prev, &next, &newSet, &openSet, &saveSet, &packSet, &delScene })
         addAndMakeVisible (c);
 
     // ---- delay / fx panels -------------------------------------------------
@@ -1514,7 +1533,8 @@ void MainComponent::resized()
     quant.setBounds (136, 832, 80, 18);
     limiter.setBounds (222, 832, 80, 18);
     recOut.setBounds (136, 856, 18, 18);
-    openMix.setBounds (158, 856, 58, 18);
+    openMix.setBounds (158, 856, 26, 18);
+    recStems.setBounds (186, 856, 32, 18);
     clockOut.setBounds (222, 856, 80, 18);
     clockSrc.setBounds (136, 880, 80, 18);
     linkInfo.setBounds (222, 880, 80, 18);
@@ -1534,9 +1554,10 @@ void MainComponent::resized()
     loadAll.setBounds (326, 898, 90, 20);
     prev.setBounds (420, 898, 44, 20);
     next.setBounds (466, 898, 44, 20);
-    newSet.setBounds (326, 956, 44, 18);
-    openSet.setBounds (374, 956, 56, 18);
-    saveSet.setBounds (434, 956, 78, 18);
+    newSet.setBounds (326, 956, 40, 18);
+    openSet.setBounds (370, 956, 50, 18);
+    saveSet.setBounds (424, 956, 46, 18);
+    packSet.setBounds (474, 956, 46, 18);
 
     // delay panel (524,790)
     bdlTime.setBounds (532, 810, 186, 38);
