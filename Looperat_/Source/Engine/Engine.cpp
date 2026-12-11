@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include <map>
+#include <algorithm>
 #include <cmath>
 
 namespace lr
@@ -226,6 +227,10 @@ void Engine::defineParams()
     params.addAction ("scene.next", U8 ("Nächste Szene"));
     params.addAction ("scene.prev", "Vorige Szene");
     params.addAction ("scene.relaunch", "Szene neu laden");
+    params.addAction ("scene.load", U8 ("LOAD ALL: gewähltes Preset komplett laden"));
+    params.addAction ("drum.loadPreset", U8 ("Drums aus gewähltem Preset laden"));
+    for (int c = 1; c <= numChannels; ++c)
+        params.addAction ("ch" + juce::String (c) + ".loadPreset", "Spur " + juce::String (c) + U8 (" aus gewähltem Preset laden"));
 
     for (auto id : { "in.mon", "in.sendA", "in.sendB", "in.sendC" })
         params.addContinuous (id, juce::String (id) == "in.mon" ? "Input Monitor"
@@ -402,6 +407,7 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
             }
             for (auto& [param, value] : pendingSceneParams)
                 params.set (*param, value);
+            pendingSceneParams.clear(); // keeps its capacity: no deallocation on the audio thread
             pendingSceneParamsReady.store (false);
             sceneSwappedFlag.store (true);
         }
@@ -1103,47 +1109,81 @@ void Engine::launchScene (int index)
 {
     if (! juce::isPositiveAndBelow (index, (int) scenes.scenes.size()))
         return;
-    launchSceneData (scenes.scenes[(size_t) index], index);
+    pickedScene = index;
+    launchSceneData (scenes.scenes[(size_t) index], index, loadAllMask);
 }
 
-void Engine::launchSceneData (const Scene& sceneIn, int index)
+void Engine::launchSceneData (const Scene& sceneIn, int index, juce::uint32 mask)
 {
     const Scene sc = sceneIn; // copy: the setlist may change while loads are running
-    const int gen = ++sceneLoadGeneration;
+    const bool full = mask == loadAllMask;
+    auto inScope = [mask] (const juce::String& id)
+    {
+        if (id.startsWith ("ch"))
+        {
+            const int c = id.substring (2).getIntValue() - 1;
+            return juce::isPositiveAndBelow (c, numChannels) && (mask & (1u << c)) != 0;
+        }
+        if (id.startsWith ("drum."))
+            return (mask & loadDrumsBit) != 0;
+        return (mask & loadGlobalsBit) != 0;
+    };
 
     {
         const juce::SpinLock::ScopedLockType sl (sceneLock);
         pendingSceneParamsReady.store (false);
-        pendingSceneParams.clear();
+        // keep what earlier (partial) loads queued for other channels, replace the rest
+        pendingSceneParams.erase (std::remove_if (pendingSceneParams.begin(), pendingSceneParams.end(),
+                                                  [&] (const auto& pv) { return full || inScope (pv.first->id) || (pv.first->id == "tempo" && (mask & loadGlobalsBit) != 0); }),
+                                  pendingSceneParams.end());
         for (auto& [id, value] : sc.params)
-            if (auto* p = params.find (id); p != nullptr && p->storedInScene)
+            if (auto* p = params.find (id); p != nullptr && p->storedInScene && inScope (id))
                 pendingSceneParams.emplace_back (p, value);
-        if (sc.tempo > 0.0 && params["clock"].getIndex() == Clock::Internal)
+        if ((mask & loadGlobalsBit) != 0 && sc.tempo > 0.0 && params["clock"].getIndex() == Clock::Internal)
             pendingSceneParams.emplace_back (&params["tempo"], (float) sc.tempo);
-        for (auto& c : channels)
-            c->pending.store (nullptr);
+        for (int c = 0; c < numChannels; ++c)
+            if ((mask & (1u << c)) != 0)
+                channels[(size_t) c]->pending.store (nullptr);
     }
 
     // drum samples are small: swap them right away
-    for (int v = 0; v < DrumSeq::numVoices; ++v)
-    {
-        const auto& df = sc.drums[(size_t) v];
-        if (df == drumFiles[(size_t) v])
-            continue;
-        const auto dfile = df.isEmpty() ? juce::File() : resolveAudioFile (df);
-        if (! dfile.existsAsFile())
-            setBuiltinDrum (v);
-        else
-            loadDrumSample (v, dfile);
-    }
+    if ((mask & loadDrumsBit) != 0)
+        for (int v = 0; v < DrumSeq::numVoices; ++v)
+        {
+            const auto& df = sc.drums[(size_t) v];
+            if (df == drumFiles[(size_t) v])
+                continue;
+            const auto dfile = df.isEmpty() ? juce::File() : resolveAudioFile (df);
+            if (! dfile.existsAsFile())
+                setBuiltinDrum (v);
+            else
+                loadDrumSample (v, dfile);
+        }
 
-    pendingSceneIndex = index;
-    scenes.queued = index; // -1 for a restored autosave (not part of the setlist)
+    if (full)
+    {
+        pendingSceneIndex = index;
+        scenes.queued = index; // -1 for a restored autosave (not part of the setlist)
+    }
+    else if (! sceneSwapPending.load())
+    {
+        pendingSceneIndex = scenes.current; // single tracks: the current scene stays the current one
+    }
     sceneSwapPending.store (true);
-    sceneLoadsOutstanding = 0;
+
+    auto checkReady = [this]
+    {
+        for (bool b : chanLoading)
+            if (b) return;
+        pendingSceneParamsReady.store (true, std::memory_order_release);
+    };
 
     for (int c = 0; c < numChannels; ++c)
     {
+        if ((mask & (1u << c)) == 0)
+            continue;
+        const int gen = ++chanLoadGen[(size_t) c];
+        chanLoading[(size_t) c] = false;
         const auto& slot = sc.slots[(size_t) c];
         auto& chan = *channels[(size_t) c];
         if (slot.file.isEmpty())
@@ -1164,38 +1204,58 @@ void Engine::launchSceneData (const Scene& sceneIn, int index)
             continue;
         }
 
-        ++sceneLoadsOutstanding;
+        chanLoading[(size_t) c] = true;
         const double tempo = sc.tempo > 0.0 ? sc.tempo : clock.getTempo();
         const double beats = slot.beats;
         auto aliveFlag = alive;
-        loaderPool.addJob ([this, c, f, gen, tempo, beats, aliveFlag]
+        loaderPool.addJob ([this, c, f, gen, tempo, beats, aliveFlag, checkReady]
         {
             juce::String error;
             auto d = LoopData::loadFromFile (f, formats, tempo, error);
             if (d != nullptr && beats > 0.0)
                 d->numBeats = beats;
             auto* raw = d.release();
-            juce::MessageManager::callAsync ([this, c, gen, raw, error, aliveFlag]
+            juce::MessageManager::callAsync ([this, c, gen, raw, error, aliveFlag, checkReady]
             {
                 std::unique_ptr<LoopData> data (raw);
-                if (! *aliveFlag || gen != sceneLoadGeneration)
-                    return;
+                if (! *aliveFlag || gen != chanLoadGen[(size_t) c])
+                    return; // a newer load for this channel took over
                 if (data != nullptr)
                     channels[(size_t) c]->pending.store (adopt (std::move (data)));
                 else
                     status (error);
-                if (--sceneLoadsOutstanding == 0)
-                    pendingSceneParamsReady.store (true, std::memory_order_release);
+                chanLoading[(size_t) c] = false;
+                checkReady();
             });
         });
     }
+    checkReady();
 
-    if (sceneLoadsOutstanding == 0)
-        pendingSceneParamsReady.store (true, std::memory_order_release);
-
-    status ("Szene vorgemerkt: " + sc.name);
+    status ((full ? "Szene vorgemerkt: " : U8 ("Spur vorgemerkt aus: ")) + sc.name);
     if (onContentChanged)
         onContentChanged();
+}
+
+void Engine::pickScene (int index)
+{
+    const int n = (int) scenes.scenes.size();
+    pickedScene = (n == 0 || index < 0) ? -1 : juce::jmin (n - 1, index);
+    if (pickedScene >= 0)
+        status (U8 ("Gewählt: ") + juce::String (pickedScene + 1) + " - " + scenes.scenes[(size_t) pickedScene].name
+                + U8 (" – LOAD ALL lädt alles, Spur-Nummer (1–8, D) lädt einzeln"));
+    if (onContentChanged)
+        onContentChanged();
+}
+
+void Engine::loadPicked (juce::uint32 mask)
+{
+    const int i = pickedScene >= 0 ? pickedScene : scenes.current;
+    if (! juce::isPositiveAndBelow (i, (int) scenes.scenes.size()))
+    {
+        status (U8 ("Erst ein Preset auswählen"));
+        return;
+    }
+    launchSceneData (scenes.scenes[(size_t) i], i, mask);
 }
 
 //==============================================================================
@@ -1362,6 +1422,7 @@ void Engine::handleAction (const juce::String& id)
         }
         else if (what == "half")  changeLength (ch, 0.5);
         else if (what == "dbl")   changeLength (ch, 2.0);
+        else if (what == "loadPreset") loadPicked (1u << ch); // tile 1-8: just this track from the picked preset
         return;
     }
 
@@ -1384,10 +1445,13 @@ void Engine::handleAction (const juce::String& id)
         const int n = (int) scenes.scenes.size();
         if (n == 0)
             return;
-        const int base = scenes.queued >= 0 ? scenes.queued : scenes.current;
+        // only selects (as in the preset browser); LOAD ALL / a channel tile loads
+        const int base = pickedScene >= 0 ? pickedScene : scenes.current;
         const int next = id == "scene.next" ? (base + 1) % n : (base <= 0 ? n - 1 : base - 1);
-        launchScene (next);
+        pickScene (next);
     }
+    else if (id == "scene.load") loadPicked (loadAllMask);
+    else if (id == "drum.loadPreset") loadPicked (loadDrumsBit);
     else if (id == "scene.relaunch")
     {
         if (scenes.current >= 0)

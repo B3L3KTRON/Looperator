@@ -83,7 +83,13 @@ public:
     void storeNewScene (const juce::String& name);
     void overwriteScene (int index);
     void launchScene (int index);
-    void launchSceneData (const Scene& sc, int index);
+    /** what to take from a scene: bits 0-7 = channels, bit 8 = drums, bit 9 = tempo + global FX */
+    static constexpr juce::uint32 loadAllMask = 0x3ff, loadDrumsBit = 1u << 8, loadGlobalsBit = 1u << 9;
+    void launchSceneData (const Scene& sc, int index, juce::uint32 mask = loadAllMask);
+    /** preset browser: picking only selects; LOAD ALL or a channel tile (1-8, D) loads */
+    void pickScene (int index);
+    int getPickedScene() const noexcept { return pickedScene; }
+    void loadPicked (juce::uint32 mask);
     void deleteScene (int index);
     void moveScene (int index, int delta);
     void newSetlist (const juce::File& f);
@@ -186,6 +192,9 @@ private:
     int pendingSceneIndex = -1;
     int sceneLoadsOutstanding = 0;
     int sceneLoadGeneration = 0;
+    std::array<int, 8> chanLoadGen {};      // per channel: newest load wins
+    std::array<bool, 8> chanLoading {};
+    int pickedScene = -1;
     std::atomic<bool> sceneSwappedFlag { false };
 
     // output recording

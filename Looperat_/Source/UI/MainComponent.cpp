@@ -24,6 +24,78 @@ static void paintModule (juce::Graphics& g, juce::Rectangle<float> r, bool selec
 }
 
 //==============================================================================
+//==============================================================================
+PresetTile::PresetTile (BindingHub& h, Param& action, int ch, juce::String l) : Bound (h, action), channel (ch), label (std::move (l)) {}
+
+void PresetTile::refresh()
+{
+    const int p = hub.engine.getPickedScene(), c = hub.engine.scenes.current;
+    if (p != shownPick || c != shownCurrent)
+    {
+        shownPick = p;
+        shownCurrent = c;
+        repaint();
+    }
+}
+
+void PresetTile::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (down ? MaxColours::moduleSel : juce::Colour (0xff2b2a26));
+    g.fillRect (r);
+    // orange frame: a preset other than the playing one is picked -> click loads this track from it
+    const int p = hub.engine.getPickedScene();
+    if (p >= 0 && p != hub.engine.scenes.current)
+    {
+        g.setColour (MaxColours::moduleSel);
+        g.drawRect (r, 1.5f);
+    }
+    g.setColour (juce::Colours::white);
+    g.setFont (maxFont (12.0f, true));
+    g.drawText (label, getLocalBounds(), juce::Justification::centred);
+    paintLearnOutline (g, r);
+}
+
+juce::String PresetTile::getTooltip()
+{
+    auto& e = hub.engine;
+    const int i = e.getPickedScene() >= 0 ? e.getPickedScene() : e.scenes.current;
+    if (! juce::isPositiveAndBelow (i, (int) e.scenes.scenes.size()))
+        return U8 ("Erst ein Preset wählen (RECALL PRESET / SETLIST), dann hier klicken = nur diese Spur laden");
+    const auto& sc = e.scenes.scenes[(size_t) i];
+    juce::String what;
+    if (channel < 0)
+        what = "Drums (Pattern + Samples)";
+    else
+    {
+        const auto f = sc.slots[(size_t) channel].file;
+        what = f.isEmpty() ? juce::String (U8 ("leer – Spur wird geleert"))
+                           : f.fromLastOccurrenceOf ("/", false, false).fromLastOccurrenceOf (":", false, false);
+    }
+    return "Klick = " + (channel < 0 ? juce::String ("D") : "Spur " + juce::String (channel + 1)) + U8 (" laden aus „")
+           + juce::String (i + 1) + " - " + sc.name + U8 ("“: ") + what;
+}
+
+void PresetTile::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+        return hub.showParamMenu (param, this);
+    if (hub.learnMode)
+    {
+        hub.handleLearnClick (param);
+        return;
+    }
+    down = true;
+    repaint();
+    hub.engine.params.set (param, 1.0f);
+}
+
+void PresetTile::mouseUp (const juce::MouseEvent&)
+{
+    down = false;
+    repaint();
+}
+
 void LoopIndex::rescan (const juce::File& root, juce::AudioFormatManager& formats)
 {
     files.clear();
@@ -1121,8 +1193,8 @@ MainComponent::MainComponent (Engine& e)
         if (r == engine.scenes.queued) return (juce::Time::getMillisecondCounter() / 250) % 2 ? ledYellow : juce::Colours::transparentBlack;
         return juce::Colours::transparentBlack;
     };
-    setTable.onDoubleClick = [this] (int r) { engine.launchScene (r); };
-    setTable.onSelect = [this] (int r) { pickedScene = r; };
+    setTable.onDoubleClick = [this] (int r) { engine.pickScene (r); }; // only selects – LOAD ALL / tiles load
+    setTable.onSelect = [this] (int r) { if (r != engine.getPickedScene()) engine.pickScene (r); };
 
     loopTable.numRows = [this] { return loopIndex.files.size(); };
     loopTable.rowText = [this] (int r) { return loopIndex.files[r].getRelativePathFrom (engine.loopsRoot); };
@@ -1194,7 +1266,7 @@ MainComponent::MainComponent (Engine& e)
     // ---- preset panel ------------------------------------------------------
     sceneMenu.getText = [this]
     {
-        const int i = pickedScene >= 0 ? pickedScene : engine.scenes.current;
+        const int i = engine.getPickedScene() >= 0 ? engine.getPickedScene() : engine.scenes.current;
         if (! juce::isPositiveAndBelow (i, (int) engine.scenes.scenes.size()))
             return juce::String (U8 ("– keine Szene –"));
         return juce::String (i + 1) + " - " + engine.scenes.scenes[(size_t) i].name;
@@ -1204,24 +1276,27 @@ MainComponent::MainComponent (Engine& e)
         for (int i = 0; i < (int) engine.scenes.scenes.size(); ++i)
             m.addItem (i + 1, juce::String (i + 1) + " - " + engine.scenes.scenes[(size_t) i].name, true, i == engine.scenes.current);
     };
-    sceneMenu.onPick = [this] (int r) { pickedScene = r - 1; setTable.selectRow (pickedScene); engine.launchScene (pickedScene); };
-    sceneMenu.setTooltip (U8 ("RECALL PRESET: Szene wählen und am nächsten Quantisierungspunkt laden"));
+    sceneMenu.onPick = [this] (int r) { engine.pickScene (r - 1); setTable.selectRow (r - 1); };
+    sceneMenu.setTooltip (U8 ("RECALL PRESET: Preset nur auswählen. Laden mit LOAD ALL (alles) oder mit den Spur-Nummern 1–8 / D (einzeln)."));
     sceneIndex.source = [this] { return engine.scenes.current >= 0 ? juce::String (engine.scenes.current + 1) : juce::String (U8 ("–")); };
     store.onClick = [this] { storeScene(); };
     store.setTooltip ("PRES. STORE: aktuellen Zustand als neue Szene speichern (Cmd+S)");
-    overwrite.onClick = [this] { if (pickedScene >= 0) engine.overwriteScene (pickedScene); };
+    overwrite.onClick = [this] { if (engine.getPickedScene() >= 0) engine.overwriteScene (engine.getPickedScene()); };
     overwrite.setTooltip (U8 ("Gewählte Szene überschreiben"));
-    loadAll.onClick = [this] { if (pickedScene >= 0) engine.launchScene (pickedScene); else engine.params.set ("scene.relaunch", 1.0f); };
-    loadAll.setTooltip (U8 ("LOAD ALL: gewählte Szene komplett laden (Enter)"));
+    loadAll.onClick = [this] { engine.params.set ("scene.load", 1.0f); };
+    loadAll.setTooltip (U8 ("LOAD ALL: gewähltes Preset komplett laden (Enter) – am nächsten Quantisierungspunkt. "
+                            "Per MIDI: in den MIDI-Einstellungen „LOAD ALL“ zuweisen."));
+    prev.setTooltip (U8 ("Voriges Preset wählen (lädt noch nicht)"));
+    next.setTooltip (U8 ("Nächstes Preset wählen (lädt noch nicht)"));
     prev.onClick = [this] { engine.params.set ("scene.prev", 1.0f); };
     next.onClick = [this] { engine.params.set ("scene.next", 1.0f); };
     delScene.onClick = [this]
     {
-        if (pickedScene < 0) return;
-        const int row = pickedScene;
+        if (engine.getPickedScene() < 0) return;
+        const int row = engine.getPickedScene();
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, U8 ("Szene löschen"),
                                             "\"" + engine.scenes.scenes[(size_t) row].name + U8 ("\" löschen?"), U8 ("Löschen"), "Abbrechen", this,
-                                            juce::ModalCallbackFunction::create ([this, row] (int r) { if (r == 1) { engine.deleteScene (row); pickedScene = -1; } }));
+                                            juce::ModalCallbackFunction::create ([this, row] (int r) { if (r == 1) { engine.deleteScene (row); engine.pickScene (-1); } }));
     };
     newSet.onClick = [this]
     {
@@ -1289,7 +1364,19 @@ MainComponent::MainComponent (Engine& e)
 
     // ---- engine callbacks ----------------------------------------------------
     engine.onStatus = [this] (const juce::String& s) { log (s); };
-    engine.onContentChanged = [this] { refreshContent(); };
+    for (int c = 0; c < Engine::numChannels; ++c)
+        tiles.push_back (std::make_unique<PresetTile> (hub, e.params["ch" + juce::String (c + 1) + ".loadPreset"], c, juce::String (c + 1)));
+    tiles.push_back (std::make_unique<PresetTile> (hub, e.params["drum.loadPreset"], -1, "D"));
+    for (auto& t : tiles)
+        addAndMakeVisible (*t);
+    engine.onContentChanged = [this]
+    {
+        refreshContent();
+        // keep the SETLIST selection on the picked preset (also when picked via MIDI ◀ ▶)
+        const int p = engine.getPickedScene();
+        if (p >= 0 && setTable.getSelectedRow() != p)
+            setTable.selectRow (p);
+    };
     engine.midiMap.onLearned = [this] (Param* p, const juce::String& d) { log ("Gelernt: " + p->name + U8 (" ← ") + d); hub.repaintAll(); };
     hub.onExtraTick = [this] { tick(); };
     setWantsKeyboardFocus (true);
@@ -1345,8 +1432,8 @@ void MainComponent::storeScene()
         {
             auto name = w->getTextEditorContents ("name").trim();
             engine.storeNewScene (name.isEmpty() ? "Szene" : name);
-            pickedScene = engine.scenes.current;
-            setTable.selectRow (pickedScene);
+            engine.pickScene (engine.scenes.current);
+            setTable.selectRow (engine.scenes.current);
         }
     }), true);
 }
@@ -1392,18 +1479,6 @@ void MainComponent::tick()
 void MainComponent::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
-
-    // channel number tiles (as in the original, right of each module)
-    for (int c = 0; c < Engine::numChannels; ++c)
-    {
-        auto b = strips[c]->getBounds();
-        auto tile = juce::Rectangle<int> (b.getRight() + 4, b.getBottom() - 20, 16, 18);
-        g.setColour (juce::Colour (0xff2b2a26));
-        g.fillRect (tile);
-        g.setColour (juce::Colours::white);
-        g.setFont (maxFont (12.0f, true));
-        g.drawText (juce::String (c + 1), tile, juce::Justification::centred);
-    }
 
     // title
     g.setColour (juce::Colours::white);
@@ -1520,6 +1595,13 @@ void MainComponent::resized()
     loopRead.setBounds (316, 748, 40, 16);
 
     drums.setBounds (740, 544, DrumPanel::W, DrumPanel::H);
+    for (int c = 0; c < Engine::numChannels && c < (int) tiles.size(); ++c)
+    {
+        auto b = strips[c]->getBounds();
+        tiles[(size_t) c]->setBounds (b.getRight() + 4, b.getBottom() - 20, 16, 18);
+    }
+    if (tiles.size() > (size_t) Engine::numChannels)
+        tiles.back()->setBounds (drums.getRight() + 4, drums.getBottom() - 20, 16, 18);
     recMaster.setBounds (740, 724, ClassicStrip::W, 46);
 
     for (int i = 0; i < tempoButtons.size(); ++i)

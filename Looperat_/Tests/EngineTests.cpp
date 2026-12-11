@@ -745,6 +745,83 @@ int main()
         e.params.set ("master", 0.8f);
     }
 
+    std::cout << "\n[6p] Presets: auswählen ≠ laden, einzelne Spuren laden (1–8, D)\n";
+    resetEngine (e);
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("looperat-presets");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        juce::StringArray f;
+        for (int k = 0; k < 4; ++k)
+        {
+            auto w = dir.getChildFile ("loop" + juce::String (k) + ".wav");
+            makeSineLoop (4, 120.0, 200.0 + 100.0 * k, 0.1f)->saveToWav (w);
+            f.add (w.getFullPathName());
+        }
+        auto oldScenes = e.scenes.scenes;
+        auto oldFile = e.scenes.file;
+        Scene a; a.name = "A"; a.tempo = 120.0; a.slots[0].file = f[0]; a.slots[1].file = f[1];
+        a.params = { { "ch1.vol", 0.5f }, { "ch2.vol", 0.5f } };
+        Scene b; b.name = "B"; b.tempo = 140.0; b.slots[0].file = f[2]; b.slots[1].file = f[3]; b.slots[2].file = f[3];
+        b.params = { { "ch1.vol", 0.9f }, { "ch2.vol", 0.3f }, { "ch3.vol", 0.7f } };
+        for (int st = 0; st < DrumSeq::numSteps; ++st)
+            b.params["drum.v1.s" + juce::String (st + 1)] = st == 3 ? 0.77f : 0.0f;
+        e.scenes.scenes = { a, b };
+        e.params.set ("play", 1.0f);
+        auto pump = [&] (int blocks)
+        {
+            for (int k = 0; k < blocks; ++k)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+                float silence[BS] = {};
+                float* o[2] = { silence, silence };
+                const float* in[2] = { silence, silence };
+                e.processBlock (in, 2, o, 2, BS);
+                e.runHousekeeping();
+            }
+        };
+        auto fileOf = [&] (int c) { auto* d = e.getLoop (c); return d != nullptr ? d->file.getFileName() : juce::String ("-"); };
+        // loads are asynchronous and land on the next bar: pump until done (or give up after ~10 s of audio)
+        auto pumpUntil = [&] (std::function<bool()> done) { for (int k = 0; k < 1000 && ! done(); ++k) pump (1); return done(); };
+        e.params.set ("scene.load", 1.0f); // nothing picked yet -> message only
+        e.pickScene (0);
+        e.params.set ("scene.load", 1.0f);
+        CHECK (pumpUntil ([&] { return fileOf (0) == "loop0.wav" && fileOf (1) == "loop1.wav" && e.scenes.current == 0; }),
+               "LOAD ALL lädt Preset A komplett");
+
+        e.pickScene (1);
+        pump (300);
+        CHECK (fileOf (0) == "loop0.wav" && e.scenes.current == 0 && std::abs (e.params["tempo"].get() - 120.0f) < 0.01f,
+               "Preset B nur ausgewählt: nichts geladen, Tempo bleibt");
+        e.params.set ("scene.next", 1.0f); // MIDI ◀ ▶ only select as well
+        CHECK (pumpUntil ([&] { return e.getPickedScene() == 0; }) && fileOf (0) == "loop0.wav", "▶ (auch per MIDI) wählt nur aus");
+        e.pickScene (1);
+
+        e.params.set ("ch2.loadPreset", 1.0f);  // tile "2"
+        e.params.set ("ch3.loadPreset", 1.0f);  // tile "3" right after (both must arrive)
+        CHECK (pumpUntil ([&] { return fileOf (1) == "loop3.wav" && fileOf (2) == "loop3.wav"; }) && fileOf (0) == "loop0.wav",
+               "Spur 2 und 3 einzeln aus B geladen, Spur 1 bleibt A");
+        pumpUntil ([&] { return std::abs (e.params["ch3.vol"].get() - 0.7f) < 1.0e-4f; });
+        CHECK (std::abs (e.params["ch2.vol"].get() - 0.3f) < 1.0e-4f && std::abs (e.params["ch3.vol"].get() - 0.7f) < 1.0e-4f
+                   && std::abs (e.params["ch1.vol"].get() - 0.5f) < 1.0e-4f,
+               "Einstellungen nur der geladenen Spuren übernommen");
+        CHECK (std::abs (e.params["tempo"].get() - 120.0f) < 0.01f && e.scenes.current == 0, "Tempo und aktuelles Preset unverändert");
+
+        e.params.set ("drum.loadPreset", 1.0f); // tile "D"
+        CHECK (pumpUntil ([&] { return std::abs (e.getDrums().p.steps[0][3]->get() - 0.77f) < 1.0e-4f; }) && fileOf (0) == "loop0.wav",
+               "D lädt nur die Drums aus B");
+
+        e.params.set ("scene.load", 1.0f);
+        CHECK (pumpUntil ([&] { return fileOf (0) == "loop2.wav" && e.scenes.current == 1 && std::abs (e.params["tempo"].get() - 140.0f) < 0.01f; }),
+               "LOAD ALL lädt B komplett inkl. Tempo");
+        e.scenes.scenes = oldScenes;
+        e.scenes.file = oldFile;
+        e.pickScene (-1);
+        resetEngine (e);
+        e.params.set ("tempo", 120.0f);
+        dir.deleteRecursively();
+    }
+
     std::cout << "\n[6m] CPU-Last (Benchmark)\n";
     {
         auto bench = [&] (const char* what, std::function<void()> setup)

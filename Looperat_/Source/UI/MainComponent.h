@@ -5,6 +5,25 @@
 namespace lr
 {
 /** Shared list of audio files in the loop folder (for strip umenus and the LOOPS table). */
+/** Black number tile right of a module (1-8, D). Click = load just this track (or the drums)
+    from the preset picked in RECALL PRESET / SETLIST. Orange frame = a different preset is picked. */
+class PresetTile : public juce::Component, public juce::SettableTooltipClient, public Bound
+{
+public:
+    PresetTile (BindingHub& h, Param& action, int channel /* -1 = drums */, juce::String label);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
+    void refresh() override;
+    void repaintBound() override { repaint(); }
+private:
+    int channel;
+    juce::String label;
+    bool down = false;
+    int shownPick = -2, shownCurrent = -2;
+};
+
 struct LoopIndex
 {
     juce::Array<juce::File> files;
@@ -311,7 +330,7 @@ private:
     InfoBox sceneIndex;
     PlainButton store { "store" }, overwrite { U8 ("überschr.") }, loadAll { "LOAD ALL", true },
                 prev { U8 ("◀") }, next { U8 ("▶") }, newSet { "neu" }, openSet { U8 ("öffnen") }, saveSet { "sichern" }, packSet { "packen" }, delScene { U8 ("löschen") };
-    int pickedScene = -1;
+    std::vector<std::unique_ptr<PresetTile>> tiles;
 
     // delay panel
     ChoiceGrid bdlTime;
