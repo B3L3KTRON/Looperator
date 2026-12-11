@@ -90,8 +90,26 @@ void DrumSeq::reset()
     filter.reset();
 }
 
-void DrumSeq::process (double beatStart, double bps, bool playing, int n, const LoopChannel::Outputs& out) noexcept
+void DrumSeq::flushNotes (juce::MidiBuffer& out, int pos) noexcept
 {
+    for (int v = 0; v < numVoices; ++v)
+        if (noteOffIn[(size_t) v] >= 0)
+        {
+            out.addEvent (juce::MidiMessage::noteOff (sentCh[(size_t) v], sentNote[(size_t) v]), pos);
+            noteOffIn[(size_t) v] = -1;
+        }
+}
+
+void DrumSeq::process (double beatStart, double bps, bool playing, int n, const LoopChannel::Outputs& out,
+                       juce::MidiBuffer* midiOut) noexcept
+{
+    const bool midi = midiOut != nullptr && p.midiOn != nullptr && p.midiOn->on();
+    const bool internalSound = ! (midi && p.midiOnly->on());
+    const int midiCh = p.midiCh != nullptr ? juce::jlimit (1, 16, p.midiCh->getIndex() + 1) : 10;
+    const int gateSamples = (int) (0.03 * sr); // 30 ms notes: drum machines trigger on note-on
+    if (midiOut != nullptr && midiWasOn && (! midi || ! playing))
+        flushNotes (*midiOut, 0); // never leave hanging notes behind
+    midiWasOn = midi && playing;
     const bool on = p.on->on() && playing;
     const float targetGain = (p.mute->on() ? 0.0f : p.vol->get() * p.vol->get() * 1.2f);
     const float crush = p.crush->get(), drive = p.drive->get();
@@ -111,12 +129,17 @@ void DrumSeq::process (double beatStart, double bps, bool playing, int n, const 
 
     for (int i = 0; i < n; ++i)
     {
+        if (midi)
+            for (int v = 0; v < numVoices; ++v)
+                if (auto& off = noteOffIn[(size_t) v]; off >= 0 && --off < 0)
+                    midiOut->addEvent (juce::MidiMessage::noteOff (sentCh[(size_t) v], sentNote[(size_t) v]), i);
+
         // ---- sequencing --------------------------------------------------------
         if (on && bps > 0.0)
         {
             const double sixteenths = (beatStart + bps * i) * 4.0;
-            const auto idx = (long long) std::floor (sixteenths);
-            const double frac = sixteenths - (double) idx;
+            const auto idx = (long long) std::floor (sixteenths + 1.0e-7); // tolerate rounding: never a sample late
+            const double frac = juce::jmax (0.0, sixteenths - (double) idx);
             const bool odd = (idx & 1) != 0;
             // swing: odd steps start a little later
             if (idx != lastStepIndex && (! odd || frac >= swing))
@@ -127,7 +150,18 @@ void DrumSeq::process (double beatStart, double bps, bool playing, int n, const 
                 for (int v = 0; v < numVoices; ++v)
                 {
                     const float vel = p.steps[v][step]->get();
-                    if (vel > 0.001f && samples[(size_t) v].load (std::memory_order_relaxed) != nullptr)
+                    if (midi && vel > 0.001f)
+                    {
+                        auto& off = noteOffIn[(size_t) v];
+                        if (off >= 0) // retrigger: close the previous note first
+                            midiOut->addEvent (juce::MidiMessage::noteOff (sentCh[(size_t) v], sentNote[(size_t) v]), i);
+                        sentNote[(size_t) v] = juce::jlimit (0, 127, juce::roundToInt (p.note[v]->get()));
+                        sentCh[(size_t) v] = midiCh;
+                        const auto velocity = (juce::uint8) juce::jlimit (1, 127, juce::roundToInt (vel * p.level[v]->get() * 127.0f));
+                        midiOut->addEvent (juce::MidiMessage::noteOn (midiCh, sentNote[(size_t) v], velocity), i);
+                        off = gateSamples;
+                    }
+                    if (internalSound && vel > 0.001f && samples[(size_t) v].load (std::memory_order_relaxed) != nullptr)
                     {
                         voices[(size_t) v].pos = 0.0;
                         voices[(size_t) v].gain = vel * p.level[v]->get();

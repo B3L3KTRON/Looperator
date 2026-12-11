@@ -576,6 +576,7 @@ void StepLanes::tick()
 DrumPanel::DrumPanel (BindingHub& h)
     : hub (h), lanes (h.engine),
       swing (h, h.engine.params["drum.swing"]),
+      midiBtn (h, h.engine.params["drum.midiOn"], "MIDI"),
       fltMode (h, h.engine.params["drum.fltMode"]),
       drive (h, h.engine.params["drum.drive"]),
       crush (h, h.engine.params["drum.crush"]),
@@ -610,12 +611,16 @@ DrumPanel::DrumPanel (BindingHub& h)
     };
     clearBtn.setTooltip (U8 ("Pattern löschen"));
     diceBtn.onClick = [this] { hub.engine.randomiseDrums(); };
+    midiBtn.setTooltip (U8 ("MIDI: das Pattern spielt zusätzlich eine externe Drum-Machine (z. B. TR-8) per MIDI-Noten – "
+                            "Ausgang wie MIDI Clock (SETUP). ▾ = Kanal, Noten, nur MIDI"));
+    midiMenu.setTooltip (U8 ("MIDI-Kanal, Noten pro Spur, interne Sounds stumm"));
+    midiMenu.onClick = [this] { showMidiMenu(); };
     diceBtn.setTooltip (U8 ("Würfeln: bei jedem Klick ein neues Drum-Pattern (Kick auf der 1, Clap auf 2 und 4, zufällige Hats/Rims)"));
     stepInfo.source = [this] { auto s = hub.engine.getDrums().currentStep.load(); return s < 0 ? juce::String (U8 ("–")) : juce::String (s + 1); };
     swing.setTooltip ("Swing");
     power.setTooltip (U8 ("Step-Sequencer an/aus"));
     for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &star, &lanes, &clearBtn, &diceBtn, &swing, &fltMode, &drive, &crush, &stepInfo, &vol, &meter,
+             &star, &lanes, &clearBtn, &diceBtn, &midiBtn, &midiMenu, &swing, &fltMode, &drive, &crush, &stepInfo, &vol, &meter,
              &sCut, &sRes, &sRnd, &sBand, &sHall, &mute, &power })
         addAndMakeVisible (c);
 }
@@ -660,6 +665,53 @@ void DrumPanel::paint (juce::Graphics& g)
         maxLabel (g, { 548 + i * 28, 141, 24, 11 }, lbl[i], juce::Justification::centred, 8.5f);
 }
 
+void DrumPanel::showMidiMenu()
+{
+    auto& e = hub.engine;
+    auto& prm = e.params;
+    juce::PopupMenu m;
+    m.addSectionHeader (U8 ("Drums → externe Drum-Machine (MIDI)"));
+    m.addItem (1, U8 ("MIDI-Noten senden"), true, prm["drum.midiOn"].on());
+    m.addItem (2, U8 ("Nur MIDI – interne Sounds stumm"), true, prm["drum.midiOnly"].on());
+    juce::PopupMenu ch;
+    for (int k = 1; k <= 16; ++k)
+        ch.addItem (100 + k, "Kanal " + juce::String (k) + (k == 10 ? U8 (" (TR-8 / GM-Drums)") : juce::String()), true,
+                    prm["drum.midiCh"].getIndex() + 1 == k);
+    m.addSubMenu ("MIDI-Kanal: " + juce::String (prm["drum.midiCh"].getIndex() + 1), ch);
+    m.addSeparator();
+    const char* laneNames[4] = { "Spur 1 (Kick)", "Spur 2 (Clap)", "Spur 3 (Rim)", "Spur 4 (Hat)" };
+    // TR-8 note map (= General MIDI drums)
+    const std::pair<int, const char*> tr8[] = { { 36, "BD Bass Drum" }, { 38, "SD Snare" }, { 43, "LT Low Tom" }, { 47, "MT Mid Tom" },
+                                                { 50, "HT High Tom" }, { 37, "RS Rimshot" }, { 39, "HC Hand Clap" }, { 42, "CH Closed Hat" },
+                                                { 46, "OH Open Hat" }, { 49, "CC Crash" }, { 51, "RC Ride" } };
+    for (int v = 0; v < 4; ++v)
+    {
+        juce::PopupMenu nm;
+        const int cur = juce::roundToInt (prm["drum.v" + juce::String (v + 1) + ".note"].get());
+        for (auto& [note, name] : tr8)
+            nm.addItem (1000 + v * 200 + note, juce::String (name) + "  (" + juce::String (note) + ")", true, cur == note);
+        juce::PopupMenu all;
+        for (int n = 24; n <= 84; ++n)
+            all.addItem (1000 + v * 200 + n, juce::MidiMessage::getMidiNoteName (n, true, true, 3) + "  (" + juce::String (n) + ")", true, cur == n);
+        nm.addSubMenu ("Andere Note", all);
+        m.addSubMenu (juce::String (laneNames[v]) + ": " + juce::MidiMessage::getMidiNoteName (cur, true, true, 3) + " (" + juce::String (cur) + ")", nm);
+    }
+    m.addItem (3, U8 ("Noten zurücksetzen (TR-8: BD · HC · RS · CH)"));
+    m.addSeparator();
+    const bool hasOut = e.getMidiClockOutputId().isNotEmpty();
+    m.addItem (4, hasOut ? U8 ("Ausgang: wie MIDI Clock (SETUP) – ändern …") : U8 ("Kein MIDI-Ausgang gewählt – SETUP öffnen …"));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&midiMenu), [this] (int r)
+    {
+        auto& p = hub.engine.params;
+        if (r == 1) p.set ("drum.midiOn", p["drum.midiOn"].on() ? 0.0f : 1.0f);
+        else if (r == 2) p.set ("drum.midiOnly", p["drum.midiOnly"].on() ? 0.0f : 1.0f);
+        else if (r == 3) for (int v = 0; v < 4; ++v) p.set ("drum.v" + juce::String (v + 1) + ".note", (float) DrumSeq::defaultNotes[v]);
+        else if (r == 4) { if (onOpenSetup) onOpenSetup(); }
+        else if (r > 100 && r <= 116) p.set ("drum.midiCh", (float) (r - 101));
+        else if (r >= 1000) p.set ("drum.v" + juce::String ((r - 1000) / 200 + 1) + ".note", (float) ((r - 1000) % 200));
+    });
+}
+
 void DrumPanel::resized()
 {
     star.setBounds (3, 3, 20, 18);
@@ -675,6 +727,8 @@ void DrumPanel::resized()
     drive.setBounds (246, 155, 38, 18);
     crush.setBounds (308, 155, 38, 18);
     stepInfo.setBounds (396, 155, 50, 18);
+    midiBtn.setBounds (450, 155, 34, 18);
+    midiMenu.setBounds (486, 155, 18, 18);
 
     vol.setBounds (512, 24, 20, 149);
     meter.setBounds (535, 24, 9, 149);
@@ -1350,6 +1404,7 @@ MainComponent::MainComponent (Engine& e)
     learn.onClick = [this] { hub.setLearnMode (! hub.learnMode); };
     learn.setTooltip ("MIDI-Learn (L): Element anklicken, dann Controller bewegen");
     setup.onClick = [this] { openSettings(); };
+    drums.onOpenSetup = [this] { openSettings(); };
     uc33.onClick = [this] { openControllerWizard (engine); };
     uc33.setTooltip ("M-Audio UC-33 einrichten");
     declick.setTooltip (U8 ("Loop-Declick: 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser"));

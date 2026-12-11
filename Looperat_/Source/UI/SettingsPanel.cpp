@@ -103,7 +103,7 @@ void SettingsPanel::applyOsc()
 void SettingsPanel::paint (juce::Graphics& g)
 {
     g.fillAll (Colours::panel);
-    drawCaption (g, capClock, "MIDI Clock senden an", juce::Justification::centredLeft, Colours::accent);
+    drawCaption (g, capClock, U8 ("MIDI-Ausgang (Clock + Drum-Noten)"), juce::Justification::centredLeft, Colours::accent);
     drawCaption (g, capOsc, U8 ("OSC  (Port · Feedback-Host · Feedback-Port)"), juce::Justification::centredLeft, Colours::accent);
 }
 

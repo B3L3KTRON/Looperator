@@ -22,7 +22,11 @@ public:
         Param* level[numVoices] {};
         Param *on {}, *vol {}, *mute {}, *crush {}, *drive {}, *fltX {}, *fltY {}, *fltMode {},
               *sendA {}, *sendB {}, *sendC {}, *swing {};
+        // MIDI note out (e.g. to play a TR-8 from the pattern)
+        Param *midiOn {}, *midiOnly {}, *midiCh {}, *note[numVoices] {};
     };
+    /** TR-8 / General-MIDI defaults for the 4 lanes: kick, clap, rim, closed hat */
+    static constexpr int defaultNotes[numVoices] = { 36, 39, 37, 42 };
     Params p;
 
     std::array<std::atomic<LoopData*>, numVoices> samples {};
@@ -31,11 +35,19 @@ public:
     void reset();
 
     /** Adds the sequencer's output to the busses (audio thread). */
-    void process (double beatStart, double beatsPerSample, bool playing, int n, const LoopChannel::Outputs& out) noexcept;
+    void process (double beatStart, double beatsPerSample, bool playing, int n, const LoopChannel::Outputs& out,
+                  juce::MidiBuffer* midiOut = nullptr) noexcept;
 
     std::atomic<int> currentStep { -1 };
     std::atomic<float> meter { 0.0f };
     std::array<std::atomic<float>, numVoices> voiceFlash {};
+
+private:
+    std::array<int, numVoices> noteOffIn { { -1, -1, -1, -1 } }; // samples until note-off (-1 = none)
+    std::array<int, numVoices> sentNote {}, sentCh {};
+    bool midiWasOn = false;
+    void flushNotes (juce::MidiBuffer& out, int pos) noexcept;
+public:
 
     /** Synthesised default kit: 0 = BD, 1 = clap, 2 = rim, 3 = hihat. */
     static std::unique_ptr<LoopData> makeBuiltinSample (int type, double sampleRate);

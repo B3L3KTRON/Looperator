@@ -142,6 +142,12 @@ private:
     std::array<std::unique_ptr<NumBox>, 4> levels;
     StepLanes lanes;
     PlainIcon clearBtn { IconButton::Cross }, diceBtn { IconButton::Dice };
+    MaxButton midiBtn;
+    PlainButton midiMenu { U8 ("▾") };
+    void showMidiMenu();
+public:
+    std::function<void()> onOpenSetup;
+private:
     NumBox swing;
     UMenu fltMode;
     NumBox drive, crush;

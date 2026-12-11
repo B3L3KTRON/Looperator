@@ -209,6 +209,7 @@ private:
 
     // MIDI clock out
     std::unique_ptr<juce::MidiOutput> clockOut;
+    juce::MidiBuffer drumMidiBuffer; // drum notes of the current block (audio thread)
     juce::SpinLock clockOutLock;
     juce::String clockOutId;
 

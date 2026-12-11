@@ -822,6 +822,83 @@ int main()
         dir.deleteRecursively();
     }
 
+    std::cout << "\n[6q] Drum-Machine spielt externe Drum-Machine (MIDI-Noten, z. B. TR-8)\n";
+    resetEngine (e);
+    {
+        auto& d = e.getDrums();
+        for (int v = 0; v < DrumSeq::numVoices; ++v)
+            for (int st = 0; st < DrumSeq::numSteps; ++st)
+                e.params.set (*d.p.steps[v][st], (v == 0 && st % 4 == 0) ? 1.0f : (v == 3 && st % 2 == 1) ? 0.5f : 0.0f);
+        e.params.set ("drum.on", 1.0f);
+        e.params.set ("drum.swing", 0.0f);
+        e.params.set ("drum.midiOn", 1.0f);
+        std::vector<float> L ((size_t) BS), R ((size_t) BS), z ((size_t) BS);
+        LoopChannel::Outputs o { L.data(), R.data(), z.data(), z.data(), z.data(), z.data(), z.data(), z.data() };
+        juce::MidiBuffer mb;
+        mb.ensureSize (4096);
+        const double bps = 2.0 / SR; // 120 BPM
+        std::vector<std::tuple<long long, int, int, int>> ons; // sample, note, vel, channel
+        int offs = 0;
+        float audioPeak = 0.0f;
+        auto run = [&] (double seconds, long long& pos)
+        {
+            for (int b = 0; b < (int) (seconds * SR / BS); ++b, pos += BS)
+            {
+                std::fill (L.begin(), L.end(), 0.0f); std::fill (R.begin(), R.end(), 0.0f);
+                mb.clear();
+                d.process (pos * bps, bps, true, BS, o, &mb);
+                for (const auto meta : mb)
+                {
+                    const auto m = meta.getMessage();
+                    if (m.isNoteOn()) ons.emplace_back (pos + meta.samplePosition, m.getNoteNumber(), m.getVelocity(), m.getChannel());
+                    else if (m.isNoteOff()) ++offs;
+                }
+                for (auto v : L) audioPeak = juce::jmax (audioPeak, std::abs (v));
+            }
+        };
+        long long pos = 0;
+        run (2.0, pos); // one bar
+        int kicks = 0, hats = 0;
+        bool timing = true, chan = true;
+        for (auto& [smp, note, vel, ch] : ons)
+        {
+            if (note == 36) ++kicks;
+            if (note == 42) ++hats;
+            chan = chan && ch == 10;
+            const double sixteenth = smp / (SR / 8.0);
+            timing = timing && std::abs (sixteenth - std::round (sixteenth)) < 1.0e-6;
+        }
+        CHECK (kicks == 4 && hats == 8, "1 Takt: 4 Kicks (Note 36) und 8 Hats (Note 42): " + std::to_string (kicks) + "/" + std::to_string (hats));
+        CHECK (timing && chan, "sample-genau auf dem 16tel-Raster, MIDI-Kanal 10");
+        CHECK (offs >= (int) ons.size() - 2, "zu jeder Note ein Note-Off");
+        CHECK (audioPeak > 0.01f, "interne Sounds spielen weiter mit");
+        // velocities follow step value x lane level
+        bool velOk = true;
+        for (auto& [smp, note, vel, ch] : ons)
+            if (note == 42) velOk = velOk && std::abs (vel - juce::roundToInt (0.5f * d.p.level[3]->get() * 127.0f)) <= 1;
+        CHECK (velOk, "Anschlagstärke = Step-Wert × Spur-Level");
+        e.params.set ("drum.midiOnly", 1.0f);
+        e.params.set ("drum.v1.note", 35.0f);
+        ons.clear(); audioPeak = 0.0f;
+        run (1.0, pos);
+        int k35 = 0;
+        for (auto& t : ons) k35 += std::get<1> (t) == 35 ? 1 : 0;
+        CHECK (k35 >= 2 && audioPeak < 1.0e-4f, "nur MIDI: interne Sounds stumm, eigene Note (35) gesendet");
+        // stop right after a kick: its note must be closed
+        pos = (pos / 24000 + 1) * 24000; // next beat
+        mb.clear();
+        d.process (pos * bps, bps, true, BS, o, &mb); // kick at sample 0 of this block
+        pos += BS;
+        mb.clear();
+        offs = 0;
+        d.process (pos * bps, bps, false, BS, o, &mb);
+        for (const auto meta : mb) offs += meta.getMessage().isNoteOff() ? 1 : 0;
+        CHECK (offs >= 1, "Stop schließt hängende Noten");
+        e.params.set ("drum.midiOn", 0.0f);
+        e.params.set ("drum.midiOnly", 0.0f);
+        e.params.set ("drum.v1.note", 36.0f);
+    }
+
     std::cout << "\n[6m] CPU-Last (Benchmark)\n";
     {
         auto bench = [&] (const char* what, std::function<void()> setup)

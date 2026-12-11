@@ -173,6 +173,13 @@ void Engine::defineParams()
         dp.sendB = &params.addContinuous ("drum.sendB", "Drums Send BAND", 0.0f, 1.0f, 0.0f);
         dp.sendC = &params.addContinuous ("drum.sendC", "Drums Send HALL", 0.0f, 1.0f, 0.0f);
         dp.swing = &params.addContinuous ("drum.swing", "Drums Swing", 0.0f, 1.0f, 0.0f);
+        dp.midiOn   = &params.addToggle ("drum.midiOn", U8 ("Drums: MIDI-Noten senden"));
+        dp.midiOnly = &params.addToggle ("drum.midiOnly", U8 ("Drums: nur MIDI (interne Sounds stumm)"));
+        {
+            juce::StringArray chans;
+            for (int k = 1; k <= 16; ++k) chans.add (juce::String (k));
+            dp.midiCh = &params.addChoice ("drum.midiCh", U8 ("Drums: MIDI-Kanal"), chans, 9); // TR-8 / GM drums: channel 10
+        }
         // default groove: kick on the beat, clap on 2 & 4, offbeat hats
         const float bd[16] = { .9f,0,0,0, .9f,0,0,.35f, .9f,0,0,0, .9f,0,.5f,0 };
         const float cl[16] = { 0,0,0,0, .8f,0,0,0, 0,0,0,0, .8f,0,0,0 };
@@ -182,6 +189,10 @@ void Engine::defineParams()
         for (int v = 0; v < DrumSeq::numVoices; ++v)
         {
             dp.level[v] = &params.addContinuous ("drum.v" + juce::String (v + 1) + ".level", "Drum " + juce::String (v + 1) + " Level", 0.0f, 1.0f, 0.8f);
+            dp.note[v] = &params.addContinuous ("drum.v" + juce::String (v + 1) + ".note", "Drum " + juce::String (v + 1) + " MIDI-Note",
+                                                0.0f, 127.0f, (float) DrumSeq::defaultNotes[v]);
+            dp.note[v]->toText = [] (float x) { return juce::MidiMessage::getMidiNoteName (juce::roundToInt (x), true, true, 3)
+                                                       + " (" + juce::String (juce::roundToInt (x)) + ")"; };
             for (int st = 0; st < DrumSeq::numSteps; ++st)
                 dp.steps[v][st] = &params.addContinuous ("drum.v" + juce::String (v + 1) + ".s" + juce::String (st + 1),
                                                          "Drum " + juce::String (v + 1) + " Step " + juce::String (st + 1),
@@ -268,6 +279,8 @@ void Engine::prepare (double sr, int block)
     sampleRate = sr;
     maxBlock = juce::jmax (32, block);
     stemBuf.setSize (numStems * 2, maxBlock, false, true, false);
+    drumMidiBuffer.ensureSize (4096);
+    clockOutBuffer.ensureSize (8192);
     stemBuf.clear();
     for (auto* b : { &mixBus, &sendA, &sendB, &sendC, &scratch, &inputBuf })
         b->setSize (2, maxBlock, false, true, false);
@@ -413,6 +426,8 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
         }
     }
 
+    drumMidiBuffer.clear();
+
     // ---- channels -----------------------------------------------------------------
     for (auto* b : { &mixBus, &sendA, &sendB, &sendC })
         b->clear (0, n);
@@ -448,7 +463,7 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
     {
         for (auto& c : channels)
             c->process (ctx, n, bus);
-        drums.process (playStart, playBps, blk.playing, n, bus);
+        drums.process (playStart, playBps, blk.playing, n, bus, &drumMidiBuffer);
     }
     else
     {
@@ -464,7 +479,7 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
         };
         for (int i = 0; i < numChannels; ++i)
             channels[(size_t) i]->process (ctx, n, stemOut (i));
-        drums.process (playStart, playBps, blk.playing, n, stemOut (8));
+        drums.process (playStart, playBps, blk.playing, n, stemOut (8), &drumMidiBuffer);
         for (int i = 0; i < 9; ++i)
             for (int c = 0; c < 2; ++c)
                 mixBus.addFrom (c, 0, stemBuf, i * 2 + c, 0, n);
@@ -601,11 +616,13 @@ void Engine::processChunk (const float* const* in, int numIn, float* const* out,
         }
     }
 
-    // ---- MIDI clock out -----------------------------------------------------------------
-    if ((*g_clockOut).on() || blk.justStopped)
+    // ---- MIDI out: clock + drum notes (same device, sample-accurate, aligned to the audio) -
+    if ((*g_clockOut).on() || blk.justStopped || ! drumMidiBuffer.isEmpty())
     {
         clockOutBuffer.clear();
-        clock.renderMidiClock (blk, n, clockOutBuffer);
+        if ((*g_clockOut).on() || blk.justStopped)
+            clock.renderMidiClock (blk, n, clockOutBuffer);
+        clockOutBuffer.addEvents (drumMidiBuffer, 0, n, 0);
         if (! clockOutBuffer.isEmpty())
         {
             const juce::SpinLock::ScopedTryLockType sl (clockOutLock);
