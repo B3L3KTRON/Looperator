@@ -354,12 +354,15 @@ private:
     NumBox revSize, revDamp, revRet, inMon, inA, inB, inC;
 
     // system panel
-    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "CONTROLLER" }, compBtn { "COMP" }, limBtn { "LIMITER" };
+    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" }, ctlMenu { U8 ("▾") }, compBtn { "COMP" }, limBtn { "LIMITER" };
     MaxButton declick, lockBtn;
     juce::uint32 lastAutosave = 0;
     std::unique_ptr<Apc40Feedback> apc;
     void showControllerMenu();
     void applyApcSettings();
+    /** UC-33 <-> APC40: saves the active controller's mapping and loads the other one */
+    void switchController (int profile);
+    static juce::File controllerFile (int profile, bool mk2);
     juce::StringArray logLines;
     std::unique_ptr<juce::FileChooser> chooser;
 

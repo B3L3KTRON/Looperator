@@ -263,6 +263,7 @@ void Engine::defineParams()
     params.addToggle ("apc.on", "APC40 aktiv").storedInScene = false;
     params.addChoice ("apc.model", "APC40 Modell", { "APC40", "APC40 mkII" }, 1).storedInScene = false;
     params.addToggle ("apc.flip", "APC40 Raster umdrehen").storedInScene = false;
+    params.addChoice ("ctl.profile", "Aktiver Controller", { "UC-33", "APC40" }, 0).storedInScene = false;
 
     params.addContinuous ("rdl.fb", "RND Feedback", 0.0f, 0.95f, 0.55f);
     params.addContinuous ("rdl.rand", "RND Zufall", 0.0f, 1.0f, 0.6f);
@@ -1717,7 +1718,7 @@ void Engine::initialiseDevices()
     if (auto* comp = settings["compressor"].getDynamicObject())
         for (auto& prop : comp->getProperties())
             if (auto* p = params.find (prop.name.toString());
-                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id.startsWith ("apc.") || p->id == "limiter" || p->id == "recStems"))
+                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id.startsWith ("apc.") || p->id.startsWith ("ctl.") || p->id == "limiter" || p->id == "recStems"))
                 params.set (*p, (float) prop.value);
 
     if (juce::File root (settings["loopsRoot"].toString()); settings["loopsRoot"].toString().isNotEmpty() && root.isDirectory())
@@ -1754,7 +1755,7 @@ void Engine::saveSettings()
     {
         auto* comp = new juce::DynamicObject();
         for (auto& p : params.all())
-            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id.startsWith ("apc.") || p->id == "limiter" || p->id == "recStems")
+            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id.startsWith ("apc.") || p->id.startsWith ("ctl.") || p->id == "limiter" || p->id == "recStems")
                 comp->setProperty (p->id, p->get());
         o->setProperty ("compressor", juce::var (comp));
     }

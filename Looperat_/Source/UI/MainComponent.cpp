@@ -99,7 +99,42 @@ void PresetTile::mouseUp (const juce::MouseEvent&)
 void MainComponent::applyApcSettings()
 {
     auto& p = engine.params;
-    apc->setEnabled (p["apc.on"].on(), p["apc.model"].getIndex() == 1 ? Apc40::Model::Mk2 : Apc40::Model::Mk1, p["apc.flip"].on());
+    const bool apcActive = p["ctl.profile"].getIndex() == 1;
+    apc->setEnabled (apcActive && p["apc.on"].on(), p["apc.model"].getIndex() == 1 ? Apc40::Model::Mk2 : Apc40::Model::Mk1, p["apc.flip"].on());
+    uc33.label = apcActive ? juce::String (p["apc.model"].getIndex() == 1 ? "APC40 mkII" : "APC40") : juce::String ("UC-33");
+    uc33.toggled = apcActive;
+    uc33.repaint();
+}
+
+juce::File MainComponent::controllerFile (int profile, bool mk2)
+{
+    return SceneStore::baseDir().getChildFile (profile == 0 ? "Controller-UC-33.json"
+                                                             : (mk2 ? "Controller-APC40mkII.json" : "Controller-APC40.json"));
+}
+
+void MainComponent::switchController (int profile)
+{
+    auto& p = engine.params;
+    const int cur = p["ctl.profile"].getIndex();
+    const bool mk2 = p["apc.model"].getIndex() == 1;
+    if (engine.midiMap.getNumMappings() > 0)
+        engine.midiMap.saveTo (controllerFile (cur, mk2)); // keep the current controller's mapping
+    p.set ("ctl.profile", (float) profile);
+    const auto f = controllerFile (profile, mk2);
+    if (f.existsAsFile())
+        engine.midiMap.loadFrom (f);
+    else if (profile == 1)
+        Apc40::installMapping (engine, mk2 ? Apc40::Model::Mk2 : Apc40::Model::Mk1, p["apc.flip"].on());
+    else
+        engine.midiMap.clear();
+    if (profile == 1)
+        p.set ("apc.on", 1.0f);
+    applyApcSettings();
+    engine.saveSettings();
+    if (engine.onStatus)
+        engine.onStatus (profile == 0 && ! f.existsAsFile()
+                             ? juce::String (U8 ("UC-33 ist noch nicht eingerichtet – ▾ → UC-33-Assistent"))
+                             : U8 ("Controller: ") + uc33.label + U8 (" aktiv (") + juce::String (engine.midiMap.getNumMappings()) + " Zuordnungen)");
 }
 
 void MainComponent::showControllerMenu()
@@ -109,6 +144,9 @@ void MainComponent::showControllerMenu()
     const bool found = Apc40::detect (detected);
     juce::PopupMenu m;
     m.addSectionHeader ("Controller");
+    m.addItem (7, U8 ("Aktiv: M-Audio UC-33"), true, p["ctl.profile"].getIndex() == 0);
+    m.addItem (8, U8 ("Aktiv: Akai APC40"), true, p["ctl.profile"].getIndex() == 1);
+    m.addSeparator();
     m.addItem (1, U8 ("M-Audio UC-33 – Assistent …"));
     m.addSeparator();
     m.addSectionHeader (found ? U8 ("Akai APC40 – erkannt: ") + juce::String (detected == Apc40::Model::Mk2 ? "APC40 mkII" : "APC40")
@@ -121,37 +159,37 @@ void MainComponent::showControllerMenu()
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&uc33), [this, found, detected] (int r)
     {
         auto& prm = engine.params;
-        auto install = [this, &prm] (Apc40::Model model)
+        auto install = [this] (Apc40::Model model)
         {
-            auto run = [this, model]
-            {
-                auto& q = engine.params;
-                q.set ("apc.model", model == Apc40::Model::Mk2 ? 1.0f : 0.0f);
-                q.set ("apc.on", 1.0f);
-                Apc40::installMapping (engine, model, q["apc.flip"].on());
-                applyApcSettings();
-                if (engine.onStatus)
-                    engine.onStatus (juce::String (model == Apc40::Model::Mk2 ? "APC40 mkII" : "APC40") + U8 (" eingerichtet – ") + Apc40::describeLayout());
-            };
-            if (engine.midiMap.getNumMappings() == 0)
-                return run();
-            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, U8 ("APC40 einrichten"),
-                U8 ("Die bisherigen MIDI-Zuordnungen (z. B. UC-33) werden durch die APC40-Belegung ersetzt. "
-                    "Der UC-33-Assistent kann sie jederzeit neu anlegen."),
-                U8 ("Ersetzen"), U8 ("Abbrechen"), nullptr,
-                juce::ModalCallbackFunction::create ([run] (int res) { if (res == 1) run(); }));
-            juce::ignoreUnused (prm);
+            auto& q = engine.params;
+            if (engine.midiMap.getNumMappings() > 0) // keep what was there (UC-33 …) for switching back
+                engine.midiMap.saveTo (controllerFile (q["ctl.profile"].getIndex(), q["apc.model"].getIndex() == 1));
+            q.set ("apc.model", model == Apc40::Model::Mk2 ? 1.0f : 0.0f);
+            q.set ("apc.on", 1.0f);
+            q.set ("ctl.profile", 1.0f);
+            Apc40::installMapping (engine, model, q["apc.flip"].on());
+            applyApcSettings();
+            engine.saveSettings();
+            if (engine.onStatus)
+                engine.onStatus (uc33.label + U8 (" eingerichtet – zurück zum UC-33 mit Klick auf den Controller-Knopf"));
         };
-        if (r == 1) openControllerWizard (engine);
+        if (r == 1)
+        {
+            if (prm["ctl.profile"].getIndex() != 0)
+                switchController (0);
+            openControllerWizard (engine);
+        }
         else if (r == 2) install (Apc40::Model::Mk2);
         else if (r == 3) install (Apc40::Model::Mk1);
         else if (r == 4) { prm.set ("apc.on", prm["apc.on"].on() ? 0.0f : 1.0f); applyApcSettings(); engine.saveSettings(); }
         else if (r == 5)
         {
             prm.set ("apc.flip", prm["apc.flip"].on() ? 0.0f : 1.0f);
-            Apc40::installMapping (engine, Apc40::Model::Mk2, prm["apc.flip"].on());
+            if (prm["ctl.profile"].getIndex() == 1)
+                Apc40::installMapping (engine, Apc40::Model::Mk2, prm["apc.flip"].on());
             applyApcSettings();
         }
+        else if (r == 7 || r == 8) switchController (r - 7);
         else if (r == 6)
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Akai APC40 – Belegung",
                                                     Apc40::describeLayout().replace (" · ", "\n"));
@@ -1468,8 +1506,11 @@ MainComponent::MainComponent (Engine& e)
     learn.setTooltip ("MIDI-Learn (L): Element anklicken, dann Controller bewegen");
     setup.onClick = [this] { openSettings(); };
     drums.onOpenSetup = [this] { openSettings(); };
-    uc33.onClick = [this] { showControllerMenu(); };
-    uc33.setTooltip (U8 ("Controller einrichten: M-Audio UC-33 (Assistent) oder Akai APC40 / APC40 mkII (fertige Belegung + LEDs)"));
+    uc33.onClick = [this] { switchController (engine.params["ctl.profile"].getIndex() == 0 ? 1 : 0); };
+    uc33.setTooltip (U8 ("Klick = Controller umschalten: M-Audio UC-33 ⇄ Akai APC40. Jeder behält seine eigene Belegung. ▾ = einrichten"));
+    ctlMenu.onClick = [this] { showControllerMenu(); };
+    ctlMenu.setTooltip (U8 ("Controller einrichten: UC-33-Assistent, APC40 / APC40 mkII, LEDs, Raster umdrehen"));
+    addAndMakeVisible (ctlMenu);
     apc = std::make_unique<Apc40Feedback> (engine);
     applyApcSettings();
     declick.setTooltip (U8 ("Loop-Declick: 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser"));
@@ -1795,7 +1836,8 @@ void MainComponent::resized()
     // system panel (1216,790)
     learn.setBounds (1224, 810, 110, 20);
     setup.setBounds (1338, 810, 112, 20);
-    uc33.setBounds (1224, 836, 110, 20);
+    uc33.setBounds (1224, 836, 88, 20);
+    ctlMenu.setBounds (1314, 836, 20, 20);
     declick.setBounds (1338, 836, 112, 20);
     compBtn.setBounds (1224, 862, 110, 20);
     limBtn.setBounds (1338, 862, 112, 20);

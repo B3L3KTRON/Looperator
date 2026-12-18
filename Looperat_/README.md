@@ -294,4 +294,5 @@ und enthält keinen Code aus dem Original-Patch.
   | Master-Fader / Crossfader | MASTER / FRICTION |
   | Tempo-Regler (mkII) bzw. Cue-Level (APC40) | Tempo ±0,5 BPM pro Raste (mkII Cue-Level: fein ±0,1) |
 
-  Falls beim mkII die Raster-Reihen vertauscht sind: CONTROLLER → „Clip-Raster umdrehen“. Der UC-33-Assistent ist weiterhin unter CONTROLLER erreichbar.
+  Falls beim mkII die Raster-Reihen vertauscht sind: ▾ → „Clip-Raster umdrehen“.
+- **Controller umschalten mit einem Klick**: Der Knopf im SYSTEM-Feld zeigt den aktiven Controller (**UC-33** oder **APC40 / APC40 mkII**, dunkel = APC). Klick = umschalten – jeder Controller behält seine eigene Belegung (gesichert unter `~/Music/Looperat/Controller-*.json`), die APC-LEDs laufen nur, wenn der APC aktiv ist. **▾** daneben: einrichten (UC-33-Assistent, APC40 / mkII, LEDs, Raster umdrehen, Belegung anzeigen).
