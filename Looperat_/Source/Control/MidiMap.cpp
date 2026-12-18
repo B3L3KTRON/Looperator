@@ -13,6 +13,19 @@ void MidiMap::apply (Mapping& m, int value, bool isNoteOff)
     const bool high = ! isNoteOff && value >= 64;
     const bool noteOn = m.type == Note && ! isNoteOff;
 
+    if (m.relStep > 0.0f && m.type == CC && (p.kind == ParamKind::Continuous || p.kind == ParamKind::Choice))
+    {
+        const int ticks = value < 64 ? value : value - 128; // two's complement style
+        if (ticks != 0)
+            reg.set (p, p.get() + (float) ticks * m.relStep);
+        return;
+    }
+    if (m.hold && p.kind == ParamKind::Toggle)
+    {
+        reg.set (p, m.type == Note ? (noteOn ? 1.0f : 0.0f) : (high ? 1.0f : 0.0f));
+        return;
+    }
+
     switch (p.kind)
     {
         case ParamKind::Continuous:
@@ -108,6 +121,22 @@ bool MidiMap::handle (const juce::MidiMessage& msg)
     return consumed;
 }
 
+void MidiMap::addMapping (Param& p, bool isNote, int channel, int number, bool hold, float relStep)
+{
+    Mapping m;
+    m.param = &p;
+    m.type = isNote ? Note : CC;
+    m.channel = juce::jlimit (1, 16, channel);
+    m.number = juce::jlimit (0, 127, number);
+    m.hold = hold;
+    m.relStep = relStep;
+    const juce::ScopedLock sl (lock);
+    mappings.erase (std::remove_if (mappings.begin(), mappings.end(),
+                                    [&] (const Mapping& x) { return x.channel == m.channel && x.type == m.type && x.number == m.number; }),
+                    mappings.end());
+    mappings.push_back (m);
+}
+
 void MidiMap::setAbsolute (const Param* p, bool absolute)
 {
     const juce::ScopedLock sl (lock);
@@ -158,6 +187,10 @@ juce::var MidiMap::toVar() const
         o->setProperty ("channel", m.channel);
         if (m.absolute)
             o->setProperty ("absolute", true);
+        if (m.hold)
+            o->setProperty ("hold", true);
+        if (m.relStep > 0.0f)
+            o->setProperty ("relStep", m.relStep);
         arr.add (juce::var (o));
     }
     return arr;
@@ -180,6 +213,8 @@ void MidiMap::fromVar (const juce::var& v)
             m.number = juce::jlimit (0, 127, (int) item["number"]);
             m.channel = juce::jlimit (1, 16, (int) item["channel"]);
             m.absolute = (bool) item["absolute"];
+            m.hold = (bool) item["hold"];
+            m.relStep = (float) (double) item.getProperty ("relStep", 0.0);
             mappings.push_back (m);
         }
     }

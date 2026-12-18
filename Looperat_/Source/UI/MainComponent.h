@@ -1,4 +1,5 @@
 #pragma once
+#include "Control/Apc40.h"
 #include "ChannelStrip.h"
 #include "Classic.h"
 
@@ -353,9 +354,12 @@ private:
     NumBox revSize, revDamp, revRet, inMon, inA, inB, inC;
 
     // system panel
-    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "UC-33" }, compBtn { "COMP" }, limBtn { "LIMITER" };
+    PlainButton learn { "MIDI LEARN" }, setup { "SETUP" }, uc33 { "CONTROLLER" }, compBtn { "COMP" }, limBtn { "LIMITER" };
     MaxButton declick, lockBtn;
     juce::uint32 lastAutosave = 0;
+    std::unique_ptr<Apc40Feedback> apc;
+    void showControllerMenu();
+    void applyApcSettings();
     juce::StringArray logLines;
     std::unique_ptr<juce::FileChooser> chooser;
 

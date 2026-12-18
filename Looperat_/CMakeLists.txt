@@ -58,6 +58,7 @@ set(LOOPERAT_ENGINE_SOURCES
     Source/Engine/Engine.cpp
     Source/Control/MidiMap.cpp
     Source/Control/OscControl.cpp
+    Source/Control/Apc40.cpp
     Source/Control/SceneStore.cpp)
 
 function(looperat_configure target)

@@ -96,6 +96,69 @@ void PresetTile::mouseUp (const juce::MouseEvent&)
     repaint();
 }
 
+void MainComponent::applyApcSettings()
+{
+    auto& p = engine.params;
+    apc->setEnabled (p["apc.on"].on(), p["apc.model"].getIndex() == 1 ? Apc40::Model::Mk2 : Apc40::Model::Mk1, p["apc.flip"].on());
+}
+
+void MainComponent::showControllerMenu()
+{
+    auto& p = engine.params;
+    Apc40::Model detected = Apc40::Model::Mk2;
+    const bool found = Apc40::detect (detected);
+    juce::PopupMenu m;
+    m.addSectionHeader ("Controller");
+    m.addItem (1, U8 ("M-Audio UC-33 – Assistent …"));
+    m.addSeparator();
+    m.addSectionHeader (found ? U8 ("Akai APC40 – erkannt: ") + juce::String (detected == Apc40::Model::Mk2 ? "APC40 mkII" : "APC40")
+                              : U8 ("Akai APC40 – nicht angeschlossen"));
+    m.addItem (2, U8 ("APC40 mkII einrichten (Belegung + LEDs)"));
+    m.addItem (3, U8 ("APC40 (erstes Modell) einrichten (Belegung + LEDs)"));
+    m.addItem (4, U8 ("APC40-LEDs aktiv"), true, p["apc.on"].on());
+    m.addItem (5, U8 ("mkII: Clip-Raster umdrehen (falls Reihen vertauscht)"), p["apc.model"].getIndex() == 1, p["apc.flip"].on());
+    m.addItem (6, U8 ("Belegung anzeigen …"));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&uc33), [this, found, detected] (int r)
+    {
+        auto& prm = engine.params;
+        auto install = [this, &prm] (Apc40::Model model)
+        {
+            auto run = [this, model]
+            {
+                auto& q = engine.params;
+                q.set ("apc.model", model == Apc40::Model::Mk2 ? 1.0f : 0.0f);
+                q.set ("apc.on", 1.0f);
+                Apc40::installMapping (engine, model, q["apc.flip"].on());
+                applyApcSettings();
+                if (engine.onStatus)
+                    engine.onStatus (juce::String (model == Apc40::Model::Mk2 ? "APC40 mkII" : "APC40") + U8 (" eingerichtet – ") + Apc40::describeLayout());
+            };
+            if (engine.midiMap.getNumMappings() == 0)
+                return run();
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, U8 ("APC40 einrichten"),
+                U8 ("Die bisherigen MIDI-Zuordnungen (z. B. UC-33) werden durch die APC40-Belegung ersetzt. "
+                    "Der UC-33-Assistent kann sie jederzeit neu anlegen."),
+                U8 ("Ersetzen"), U8 ("Abbrechen"), nullptr,
+                juce::ModalCallbackFunction::create ([run] (int res) { if (res == 1) run(); }));
+            juce::ignoreUnused (prm);
+        };
+        if (r == 1) openControllerWizard (engine);
+        else if (r == 2) install (Apc40::Model::Mk2);
+        else if (r == 3) install (Apc40::Model::Mk1);
+        else if (r == 4) { prm.set ("apc.on", prm["apc.on"].on() ? 0.0f : 1.0f); applyApcSettings(); engine.saveSettings(); }
+        else if (r == 5)
+        {
+            prm.set ("apc.flip", prm["apc.flip"].on() ? 0.0f : 1.0f);
+            Apc40::installMapping (engine, Apc40::Model::Mk2, prm["apc.flip"].on());
+            applyApcSettings();
+        }
+        else if (r == 6)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Akai APC40 – Belegung",
+                                                    Apc40::describeLayout().replace (" · ", "\n"));
+        juce::ignoreUnused (found, detected);
+    });
+}
+
 void LoopIndex::rescan (const juce::File& root, juce::AudioFormatManager& formats)
 {
     files.clear();
@@ -1405,8 +1468,10 @@ MainComponent::MainComponent (Engine& e)
     learn.setTooltip ("MIDI-Learn (L): Element anklicken, dann Controller bewegen");
     setup.onClick = [this] { openSettings(); };
     drums.onOpenSetup = [this] { openSettings(); };
-    uc33.onClick = [this] { openControllerWizard (engine); };
-    uc33.setTooltip ("M-Audio UC-33 einrichten");
+    uc33.onClick = [this] { showControllerMenu(); };
+    uc33.setTooltip (U8 ("Controller einrichten: M-Audio UC-33 (Assistent) oder Akai APC40 / APC40 mkII (fertige Belegung + LEDs)"));
+    apc = std::make_unique<Apc40Feedback> (engine);
+    applyApcSettings();
     declick.setTooltip (U8 ("Loop-Declick: 1,5 ms Micro-Fade an der Loop-Grenze gegen Knackser"));
     compBtn.onClick = [this] { CompressorPanel::open (hub); };
     compBtn.setTooltip (U8 ("Master-Kompressor öffnen (für Live-Gigs)"));

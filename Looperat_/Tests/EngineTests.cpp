@@ -1,4 +1,5 @@
 #include <tuple>
+#include "Control/Apc40.h"
 #include <set>
 // Headless tests: render the engine offline and check timing, DSP and control logic.
 #include "Engine/Engine.h"
@@ -897,6 +898,61 @@ int main()
         e.params.set ("drum.midiOn", 0.0f);
         e.params.set ("drum.midiOnly", 0.0f);
         e.params.set ("drum.v1.note", 36.0f);
+    }
+
+    std::cout << "\n[6r] Akai APC40 / APC40 mkII Belegung\n";
+    resetEngine (e);
+    {
+        auto pumpMsgs = [&] { for (int k = 0; k < 20; ++k) juce::MessageManager::getInstance()->runDispatchLoopUntil (2); };
+        auto cc = [&] (int ch, int num, int val) { e.midiMap.handle (juce::MidiMessage::controllerEvent (ch, num, val)); };
+        auto on = [&] (int ch, int note) { e.midiMap.handle (juce::MidiMessage::noteOn (ch, note, (juce::uint8) 127)); };
+        auto off = [&] (int ch, int note) { e.midiMap.handle (juce::MidiMessage::noteOff (ch, note)); };
+        auto backup = e.midiMap.toVar();
+
+        Apc40::installMapping (e, Apc40::Model::Mk2, false);
+        CHECK (e.midiMap.getNumMappings() > 150, "mkII-Belegung angelegt: " + std::to_string (e.midiMap.getNumMappings()) + " Zuordnungen");
+        cc (3, 0x07, 127);
+        CHECK (e.params["ch3.vol"].getNorm() > 0.99f, "Fader 3 -> Lautstärke Kanal 3");
+        on (1, 0x32); off (1, 0x32);
+        CHECK (e.params["ch1.mute"].on(), "Activator 1 -> MUTE Kanal 1 (Umschalten)");
+        on (1, 0x32); off (1, 0x32);
+        on (5, 0x34);
+        const bool held = e.params["ch5.stut"].on();
+        off (5, 0x34);
+        CHECK (held && ! e.params["ch5.stut"].on(), "Clip Stop 5 -> Stutter nur solange gedrückt");
+        cc (1, 0x10 + 5, 127);
+        CHECK (e.params["ch6.phDiv"].get() > 14.9f, "Device-Regler 6 -> PHASE / Kanal 6");
+        cc (1, 0x30 + 1, 0);
+        CHECK (e.params["ch2.fltX"].getNorm() < 0.01f, "oberer Regler 2 -> Filter Kanal 2");
+        on (1, 32 + 1); off (1, 32 + 1); // mkII: top row, track 2
+        pumpMsgs();
+        CHECK (std::abs (e.params["ch2.selA"].get()) < 1.0e-4f && std::abs (e.params["ch2.selB"].get() - 0.25f) < 1.0e-4f,
+               "Raster Reihe 1, Spur 2 -> erstes Viertel (orange)");
+        on (1, 0 + 1); off (1, 0 + 1); // bottom row = whole loop
+        pumpMsgs();
+        CHECK (e.params["ch2.selB"].get() > 0.999f, "Raster Reihe 5 -> ganzer Loop");
+        const float t0 = e.params["tempo"].get();
+        cc (1, 0x0D, 2);
+        const float t1 = e.params["tempo"].get();
+        cc (1, 0x0D, 127);
+        CHECK (std::abs (t1 - t0 - 1.0f) < 1.0e-3f && std::abs (e.params["tempo"].get() - t0 - 0.5f) < 1.0e-3f,
+               "Tempo-Regler relativ: +2 Ticks = +1 BPM, -1 Tick = -0,5 BPM");
+        cc (1, 0x0F, 0);
+        CHECK (e.params["friction"].getNorm() < 0.01f, "Crossfader -> FRICTION");
+
+        Apc40::installMapping (e, Apc40::Model::Mk1, false);
+        on (4, 0x35 + 2); off (4, 0x35 + 2); // APC40: row 3 on track channel 4
+        pumpMsgs();
+        CHECK (std::abs (e.params["ch4.selA"].get() - 0.5f) < 1.0e-4f && std::abs (e.params["ch4.selB"].get() - 0.75f) < 1.0e-4f,
+               "APC40 (erstes Modell): Reihe 3, Spur 4 -> drittes Viertel");
+        {
+            Apc40Feedback fb (e); // no device attached: must stay quiet and safe
+            fb.setEnabled (true, Apc40::Model::Mk2, false);
+            pumpMsgs();
+            CHECK (! fb.isConnected(), "LED-Rückmeldung ohne Gerät: kein Fehler");
+        }
+        e.midiMap.fromVar (backup);
+        e.params.set ("tempo", 120.0f);
     }
 
     std::cout << "\n[6m] CPU-Last (Benchmark)\n";

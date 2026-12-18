@@ -154,6 +154,8 @@ void Engine::defineParams()
         params.addAction (chId (c, "clear"), "Leeren " + n);
         params.addAction (chId (c, "dice"), U8 ("Pattern würfeln ") + n);
         params.addAction (chId (c, "selAll"), U8 ("Ganzen Loop wählen ") + n);
+        for (int q = 1; q <= 4; ++q)
+            params.addAction (chId (c, ("selQ" + juce::String (q)).toRawUTF8()), U8 ("Viertel ") + juce::String (q) + U8 (" wählen ") + n);
         params.addAction (chId (c, "half"), U8 ("Länge ÷2 ") + n);
         params.addAction (chId (c, "dbl"), U8 ("Länge ×2 ") + n);
     }
@@ -258,6 +260,9 @@ void Engine::defineParams()
     params.addAction ("pad.reset", U8 ("PAD zurücksetzen"));
     params.addAction ("drum.dice", U8 ("Drum-Pattern würfeln"));
     params.addToggle ("lock", U8 ("LOCK (Schutz gegen Fehlklicks)")).storedInScene = false;
+    params.addToggle ("apc.on", "APC40 aktiv").storedInScene = false;
+    params.addChoice ("apc.model", "APC40 Modell", { "APC40", "APC40 mkII" }, 1).storedInScene = false;
+    params.addToggle ("apc.flip", "APC40 Raster umdrehen").storedInScene = false;
 
     params.addContinuous ("rdl.fb", "RND Feedback", 0.0f, 0.95f, 0.55f);
     params.addContinuous ("rdl.rand", "RND Zufall", 0.0f, 1.0f, 0.6f);
@@ -1440,6 +1445,12 @@ void Engine::handleAction (const juce::String& id)
         else if (what == "half")  changeLength (ch, 0.5);
         else if (what == "dbl")   changeLength (ch, 2.0);
         else if (what == "loadPreset") loadPicked (1u << ch); // tile 1-8: just this track from the picked preset
+        else if (what.startsWith ("selQ"))                    // controller grid: quarter 1-4 of the loop
+        {
+            const int q = juce::jlimit (1, 4, what.getTrailingIntValue());
+            params.set (*channels[(size_t) ch]->p.selA, (q - 1) / 4.0f);
+            params.set (*channels[(size_t) ch]->p.selB, q / 4.0f);
+        }
         return;
     }
 
@@ -1706,7 +1717,7 @@ void Engine::initialiseDevices()
     if (auto* comp = settings["compressor"].getDynamicObject())
         for (auto& prop : comp->getProperties())
             if (auto* p = params.find (prop.name.toString());
-                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter" || p->id == "recStems"))
+                p != nullptr && (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id.startsWith ("apc.") || p->id == "limiter" || p->id == "recStems"))
                 params.set (*p, (float) prop.value);
 
     if (juce::File root (settings["loopsRoot"].toString()); settings["loopsRoot"].toString().isNotEmpty() && root.isDirectory())
@@ -1743,7 +1754,7 @@ void Engine::saveSettings()
     {
         auto* comp = new juce::DynamicObject();
         for (auto& p : params.all())
-            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id == "limiter" || p->id == "recStems")
+            if (p->id.startsWith ("comp.") || p->id.startsWith ("lim.") || p->id.startsWith ("apc.") || p->id == "limiter" || p->id == "recStems")
                 comp->setProperty (p->id, p->get());
         o->setProperty ("compressor", juce::var (comp));
     }

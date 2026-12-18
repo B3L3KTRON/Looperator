@@ -273,3 +273,25 @@ und enthält keinen Code aus dem Original-Patch.
   - **D** neben dem Drumcomputer: nur die Drums (Samples + Pattern) aus dem gewählten Preset.
   - Orange Rahmen um die Nummern = ein anderes Preset ist gewählt; Tooltip zeigt, welcher Loop geladen würde. Alle Lade-Knöpfe sind per MIDI-Learn zuweisbar.
 - **Drum-Machine spielt externe Drum-Machine (MIDI)**: **MIDI** im Drum-Modul einschalten – das Pattern sendet zusätzlich MIDI-Noten (sample-genau, mit Swing und Anschlagstärke = Step-Wert × Spur-Level) über den MIDI-Ausgang aus SETUP (derselbe wie MIDI Clock). **▾** daneben: MIDI-Kanal (Standard 10 = TR-8/GM-Drums), Note pro Spur (TR-8-Liste: BD, SD, Toms, RS, HC, CH, OH, Crash, Ride oder frei), „Nur MIDI“ = interne Sounds stumm. Standard: Kick 36, Clap 39, Rim 37, Hat 42. Zusammen mit CLK OUT läuft die externe Maschine auch im Tempo mit; Würfel und Presets steuern sie gleich mit.
+- **Akai APC40 / APC40 mkII**: SYSTEM → **CONTROLLER** → „APC40 mkII einrichten“ bzw. „APC40 (erstes Modell) einrichten“. Fertige Belegung, kein Anlernen nötig; der Controller wird automatisch in den Modus „Alternate Ableton Live“ geschaltet und alle LEDs zeigen den Zustand des Looperat (wird beim Beenden zurückgesetzt). Die 8 APC-Spuren = die 8 Looperat-Kanäle:
+
+  | APC40 | Looperat |
+  |---|---|
+  | Fader 1–8 | Lautstärke |
+  | obere Regler (Track/Pan) 1–8 | Filter CUT |
+  | Device-Regler 1–8 | PHASE / (Loop verkleinern bis zum Ton) |
+  | Activator (Spur-Nummer) | MUTE – leuchtet, wenn die Spur spielt |
+  | Solo / Record-Arm | SOLO / Aufnahme in die Spur |
+  | Clip Stop | Stutter – solange gedrückt |
+  | Track Select | diese Spur aus dem gewählten Preset laden (leuchtet, wenn ein anderes Preset gewählt ist) |
+  | Clip-Raster Reihe 1–4 | Viertel 1–4 des Loops wählen (orange = gewählt, weiß/grün = läuft gerade) |
+  | Clip-Raster Reihe 5 | ganzer Loop |
+  | Scene Launch 1 / 2 | Preset zurück / vor (nur auswählen) |
+  | Scene Launch 3 | LOAD ALL (leuchtet, wenn ein anderes Preset wartet) |
+  | Scene Launch 4 / 5 | Drum-Würfel / Drums aus Preset laden |
+  | Stop All Clips | ALL MUTE |
+  | Play / Record / Tap Tempo | PLAY / Mitschnitt / TAP |
+  | Master-Fader / Crossfader | MASTER / FRICTION |
+  | Tempo-Regler (mkII) bzw. Cue-Level (APC40) | Tempo ±0,5 BPM pro Raste (mkII Cue-Level: fein ±0,1) |
+
+  Falls beim mkII die Raster-Reihen vertauscht sind: CONTROLLER → „Clip-Raster umdrehen“. Der UC-33-Assistent ist weiterhin unter CONTROLLER erreichbar.

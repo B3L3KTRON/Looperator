@@ -39,6 +39,11 @@ public:
     int getNumMappings() const;
     void clear();
 
+    /** Fixed mapping from a controller profile (e.g. APC40).
+        hold: toggle params follow the button (on while pressed). relStep: relative CC encoder,
+        each tick moves the parameter by relStep (in its own units). */
+    void addMapping (Param& p, bool isNote, int channel, int number, bool hold = false, float relStep = 0.0f);
+
     juce::var toVar() const;
     void fromVar (const juce::var& v);
     bool saveTo (const juce::File& f) const;
@@ -52,6 +57,8 @@ private:
         Param* param = nullptr;
         bool lastHigh = false;
         bool absolute = false; // latching hardware buttons: value itself is the state
+        bool hold = false;     // toggle param on only while the button is held
+        float relStep = 0.0f;  // > 0: relative encoder (1..63 up, 65..127 down)
     };
 
     static juce::String describe (const Mapping& m);
